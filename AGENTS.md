@@ -321,8 +321,12 @@ it means stop chasing the path as a port bug.
   when the boot's first scene hands over (~2.7 s at 8x, ~6.4 s at 1x), not at
   1.1 s. A forced scene enters without the pre-state a natural path builds, so
   "forced X crashes" does not mean "X is broken".
-- No repo test harness exists. Each check is a ROM-dependent 12–170 s game run.
-  Disclose that; do not invent a framework.
+- A repo test harness is approved and not built yet. Once it exists, use it only
+  when a save has been prepared for the run: a battery image the developer made
+  or approved, loaded with `OGRE_SAVE=<path>`. With no prepared save, do not use
+  the harness. Ask the developer for the state instead (rule 11).
+- Each check is still a ROM-dependent 12–170 s game run. Disclose that. Do not
+  invent a second framework.
 
 ## 10. Leave the tree and the record clean
 
