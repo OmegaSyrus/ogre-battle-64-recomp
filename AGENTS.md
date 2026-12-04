@@ -325,6 +325,11 @@ it means stop chasing the path as a port bug.
   when a save has been prepared for the run: a battery image the developer made
   or approved, loaded with `OGRE_SAVE=<path>`. With no prepared save, do not use
   the harness. Ask the developer for the state instead (rule 11).
+- A test that starts from a prepared save must give the same result on every
+  run. Run it from a fresh copy of the save each time, because loading a suspend
+  save erases the suspend record (`docs/reference/save.md`). A save-based test
+  whose result differs between runs is a harness defect. Report it; do not
+  re-run it until it passes.
 - Each check is still a ROM-dependent 12–170 s game run. Disclose that. Do not
   invent a second framework.
 
@@ -368,6 +373,13 @@ reached the same state in one attempt.
   developer can load from a save or walk to in seconds.
 - Ask for the artefact you need in a form you can read yourself (see rule 12),
   and read it from disk instead of asking them to copy terminal output.
+
+The test harness is the one exception (rule 9). An agent may drive the game
+through the harness when a save has been prepared for the run. Harness input is
+keyed on game state: each input waits until the game state matches the recorded
+state, and is then held for a counted number of controller polls. No harness
+input is placed on a wall-clock schedule. A route that needs a wall-clock tap
+schedule is not harness input, and this rule applies to it unchanged.
 
 ## 12. Instrument the game with debugging shortcuts, and have the developer press a key
 
