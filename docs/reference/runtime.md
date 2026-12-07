@@ -94,6 +94,22 @@ no output ([rsp-microcode.md](../guides/rsp-microcode.md),
 and flags a non-gfx task that the stub swallowed. `--check` fails on one
 ([app-build.md](../guides/app-build.md) → "`tools/runlog.py`").
 
+The runtime runs an audio task on the game thread that submits it
+(`submit_rsp_task` in `patches/n64modernruntime-ob64.patch`), and queues the SP
+completion after the task returns. Graphics tasks go to the gfx thread and njpeg
+tasks to the SP task thread. A mutex in `recomp::rsp::run_task` serializes the
+DMEM image that the recompiled microcodes share. The audio thread
+`func_80080F78` fills the one command list at `0x80136110`, sends the task to the
+task manager `func_80089200` and waits on `0x800C49E8`. The task manager waits on
+the SP event queue `0x800E8BBC` and then replies on `0x800C49E8`. `sp_complete()`
+posts the same message for a graphics task and an audio task, so on the task
+thread a graphics completion could release the audio thread while the microcode
+still read the list. A bring-up dummy reply on `0x800C49E8` put the audio thread
+one reply ahead from the first task on. Session 221 removed the dummy and made
+the native build run audio tasks inline, as the browser build did since session
+205. `OGRE_AUDIO_INLINE=0` restores the task-thread path for an A/B
+([session 221](../HANDOFF-2026-12-07-session221.md)).
+
 ## Recompiling a microcode
 
 RSPRecomp's `text_address` is a label base, not an address. It must equal the
@@ -180,6 +196,11 @@ schedule tuned at 1x misses the title ([AGENTS.md](../../AGENTS.md) rule 9).
 | address | name | note | kind | evidence | session | conf |
 |---|---|---|---|---|---|---|
 | `0x8008AFE0` | `frame_pump` | t4 | function | func_8008AFE0 is the t4 frame-pump entry; a caller that abandons its frame makes the pump read $s0/$s1 from the wrong slots and it stops. | 60 | high |
+| `0x80080F78` | `audio_task_send` |  | function | copies the list pointer and size into the audio task at `0x800C4B50` (`data_ptr` `0x800C4B90`), sends the task to `0x800E8B14` with `osSendMesg` (`func_80093810`, `0x80080FD4`) and blocks on `0x800C49E8` with `osRecvMesg` (`func_800936E0`, `0x80080FE8`) | 221 | high |
+| `0x80089200` | `sp_task_manager` |  | function | receives a task on `0x800E8B14` (`0x8008923C`), loads and starts it (`func_80093A00`, `func_80093C0C`), waits on `0x800E8BBC` (`0x800892D0`), then sends `task+0x54` to `task+0x50` (`0x80089318`-`0x80089324`) | 221 | high |
+| `0x800C49E8` | `audio_reply_mq` | (OSMesgQueue) | global | the audio task's reply queue; `func_80080F78` waits on it once per task. The runtime's bring-up dummy reply on it put the audio thread one reply ahead and was removed in session 221 | 221 | high |
+| `0x800E8BBC` | `sp_event_mq` | (OSMesgQueue) | global | `0x800E8B14 + 0xA8`; `func_80089200` waits on it after each task start. The runtime's `sp_complete()` posts one message here per graphics task and per audio task | 221 | high |
+| `0x80136110` | `audio_cmd_list` |  | buffer | the only audio command list: `data_ptr` of every audio task (`[rsp] task type=2 ... data_ptr=0x80136110 data_size=0x520`) | 221 | high |
 <!-- END GENERATED: addresses:addresses -->
 
 ## Evidence
@@ -198,6 +219,8 @@ schedule tuned at 1x misses the title ([AGENTS.md](../../AGENTS.md) rule 9).
   njpeg and audio microcodes are recompiled, and every other task gets the stub;
   `text_address` is the IMEM label base.
 - [gbi.md](gbi.md) — the F3DEX2 and S2DEX2 ucodes and their task types.
+- [session 221](../HANDOFF-2026-12-07-session221.md) — the audio task runs on
+  the submitting thread, and the dummy reply on `0x800C49E8` is gone.
 - [symbols.md](../symbols.md) — the task queue, its push and process functions,
   `g_current_task` and the frame update.
 - [AGENTS.md](../../AGENTS.md) — rules 4, 8, 9 and 14, and the verified facts for
