@@ -1148,6 +1148,16 @@ The game runs end to end. A build boots the publisher stills, the title, the New
 Game opening, the map, missions and battles, the tutorial, the shop, the
 Organize Screen, the credits, the ending and the attract loop.
 
+- **The audio thread no longer runs a task ahead of the microcode (session
+  221).** The native runtime runs `M_AUDTASK` on the game thread that submits
+  it, as the browser build has since session 205, and the bring-up dummy reply
+  on `0x800C49E8` is deleted. Baseline: every wait of `func_80080F78` returned
+  before its own task finished, and 2 and 4 command lists were rewritten
+  mid-task under CPU load. Fix: 0 early waits and 0 rewritten lists in every
+  run, and 20 of 20 trace-hooks boots reached the title with no audio bail. The
+  title arrives about 0.45 s later at 1x. Open work 27. See
+  `docs/HANDOFF-2026-12-07-session221.md`.
+
 - **Two crash items close as local-run faults (session 218).** Open work 2 (the
   SIGBUS after a lost battle) and 5 (the teardown crash after the DMA census)
   were both produced by local runs. The developer reports no crash report from a
@@ -2886,6 +2896,21 @@ holds the evidence.
     load-a-suspend-and-check-`0x30B0` route has not been run in the browser. The
     full native test is session 212's. See
     `docs/HANDOFF-2026-11-23-session216.md`.
+
+27. **Closed (session 221): the audio thread rewrote its command list while the
+    microcode read it.** The runtime's dummy reply on the audio task queue
+    `0x800C49E8` fired once at boot and left one extra reply in the queue, so
+    every later wait of `func_80080F78` returned before its own task finished.
+    The shared `OS_EVENT_SP` completion of `sp_complete()` was a second source:
+    with the dummy removed and the task on the SP task thread, 350 of 4500
+    (`OGRE_SPEED=4`) and 98 of 2250 (`OGRE_TRACE_HOOKS=1`) waits were early. The
+    native build now runs `M_AUDTASK` on the submitting game thread and the
+    dummy is deleted: 0 early waits and 0 lists changed mid-task, against 2 and
+    4 rewritten lists in the baseline under CPU load. `OGRE_AUDIO_INLINE=0`
+    restores the task-thread path. Not proven: that a rewritten list produced
+    session 220's `func_80087A90` crash; no run in session 221 produced an audio
+    bail. Not run: the browser build and audio output. See
+    `docs/HANDOFF-2026-12-07-session221.md`.
 
 Parked, not defects:
 

@@ -2095,7 +2095,7 @@ index ea1c49b..9927505 100644
      }
  }
 diff --git a/librecomp/src/rsp.cpp b/librecomp/src/rsp.cpp
-index 1cb3f6a..1f2539c 100644
+index 1cb3f6a..1a88ec0 100644
 --- a/librecomp/src/rsp.cpp
 +++ b/librecomp/src/rsp.cpp
 @@ -1,4 +1,5 @@
@@ -2104,13 +2104,14 @@ index 1cb3f6a..1f2539c 100644
  #include <cstring>
  #include <cinttypes>
  
-@@ -32,8 +33,14 @@ void recomp::rsp::constants_init() {
+@@ -32,8 +33,15 @@ void recomp::rsp::constants_init() {
      }
  }
  
 +// The recompiled microcodes share the DMEM image above. The task thread runs
-+// them one at a time; the browser build also runs audio tasks on the submitting
-+// game thread (events.cpp), so serialize the whole load/execute/exit sequence.
++// njpeg tasks, and audio tasks run on the submitting game thread
++// (submit_rsp_task in events.cpp; on the task thread under
++// OGRE_AUDIO_INLINE=0), so serialize the whole load/execute/exit sequence.
 +static std::mutex rsp_task_mutex;
 +
  // Runs a recompiled RSP microcode
@@ -2566,7 +2567,7 @@ index 3198be0..fd92d59 100644
 +}
 +
 diff --git a/ultramodern/src/events.cpp b/ultramodern/src/events.cpp
-index 2f1cfb5..583dc7e 100644
+index 2f1cfb5..7592cfe 100644
 --- a/ultramodern/src/events.cpp
 +++ b/ultramodern/src/events.cpp
 @@ -8,6 +8,7 @@
@@ -2832,7 +2833,7 @@ index 2f1cfb5..583dc7e 100644
      }
  }
  
-@@ -550,16 +684,48 @@ extern "C" void osViSetYScale(float scale) {
+@@ -550,16 +684,58 @@ extern "C" void osViSetYScale(float scale) {
  }
  
  extern "C" PTR(void) osViGetNextFramebuffer() {
@@ -2852,18 +2853,29 @@ index 2f1cfb5..583dc7e 100644
  void ultramodern::submit_rsp_task(RDRAM_ARG PTR(OSTask) task_) {
      OSTask* task = TO_PTR(OSTask, task_);
  
-+#if defined(__EMSCRIPTEN__)
-+    // Browser: an audio task completes with an external message that only a
-+    // game thread delivers (see mesgqueue.cpp). The audio thread's next buffer
-+    // waits for that message, so the buffer rate follows the frame rate: the
-+    // mission scene 0x03 produced 40-57 buffers/s at ~30 fps while the 32 kHz
-+    // DAC needs 58, and 1.5-30% of the worklet's output was underrun silence.
-+    // Run the audio task on the thread that submits it, so sp_complete() is
-+    // queued before the game's osRecvMesg and the audio thread can refill the
-+    // 52 ms AI cushion in one visit. Graphics tasks stay on the gfx thread and
-+    // other RSP tasks stay on the task thread. The mutex in
-+    // `recomp::rsp::run_task` serializes the shared DMEM image against njpeg.
-+    // `OGRE_AUDIO_INLINE=0` restores the task-thread path for an A/B.
++    // Run the audio task on the game thread that submits it, and queue
++    // sp_complete() after it returns. Graphics tasks stay on the gfx thread
++    // and other RSP tasks stay on the task thread.
++    //
++    // The audio thread (func_80080F78) fills its only command list at
++    // 0x80136110, sends the task at 0x800C4B50 to the task manager
++    // (func_80089200) and blocks on 0x800C49E8. The task manager waits for
++    // OS_EVENT_SP on 0x800E8BBC and then sends the task's reply queue
++    // (task+0x50, 0x800C49E8). sp_complete() posts the same OS_EVENT_SP
++    // message for a graphics task (at send_dl) and an audio task, so on the
++    // task thread a graphics completion could release the audio thread while
++    // the microcode still read the list, and the next list was written over
++    // it (session 220). Run here, the task has finished before any completion
++    // can reach the task manager.
++    //
++    // In the browser this also decouples the buffer rate from the frame rate
++    // (session 205): a completion is delivered only while a game thread blocks
++    // or yields, so the task-thread path produced 40-57 buffers/s at ~30 fps
++    // in mission scene 0x03 against the 58 the 32 kHz DAC needs.
++    //
++    // The mutex in `recomp::rsp::run_task` serializes the shared DMEM image
++    // against njpeg tasks on the task thread. `OGRE_AUDIO_INLINE=0` restores
++    // the task-thread path for an A/B.
 +    static const bool inline_audio = [] {
 +        const char* v = getenv("OGRE_AUDIO_INLINE");
 +        return v == nullptr || v[0] != '0';
@@ -2876,7 +2888,6 @@ index 2f1cfb5..583dc7e 100644
 +        sp_complete();
 +        return;
 +    }
-+#endif
 +
      // Send gfx tasks to the graphics action queue
      if (task->t.type == M_GFXTASK) {
@@ -3813,7 +3824,7 @@ index 0000000..786872e
 +    }
 +}
 diff --git a/ultramodern/src/mesgqueue.cpp b/ultramodern/src/mesgqueue.cpp
-index 9944a02..7379c21 100644
+index 9944a02..e7830a7 100644
 --- a/ultramodern/src/mesgqueue.cpp
 +++ b/ultramodern/src/mesgqueue.cpp
 @@ -1,5 +1,10 @@
@@ -4432,7 +4443,7 @@ index 9944a02..7379c21 100644
      return true;
  }
  
-@@ -137,11 +672,33 @@ bool do_recv(RDRAM_ARG PTR(OSMesgQueue) mq_, PTR(OSMesg) msg_, bool block) {
+@@ -137,11 +672,13 @@ bool do_recv(RDRAM_ARG PTR(OSMesgQueue) mq_, PTR(OSMesg) msg_, bool block) {
          }
      } else {
          // Otherwise, yield this thread in a loop until the queue is no longer full
@@ -4440,26 +4451,6 @@ index 9944a02..7379c21 100644
          while (MQ_IS_EMPTY(mq)) {
 -            debug_printf("[Message Queue] Thread %d is blocked on receive\n", TO_PTR(OSThread, ultramodern::this_thread())->id);
 +            OGRE_TRACE("[mq] T=%llu Thread %d BLOCKED on receive from queue 0x%08X\n", (unsigned long long)ultramodern::trace_millis(), TO_PTR(OSThread, ultramodern::this_thread())->id, (uint32_t)mq_);
-+            // Bring-up emulation: the game's audio driver blocks on 0x800C49E8
-+            // waiting for the audio task's buffer to finish playing, which
-+            // requires the RSP audio ucode to produce output and the AI DMA to
-+            // complete — neither of which is emulated yet. Auto-respond with a
-+            // dummy message so the boot can proceed (audio will be silent until
-+            // the ucode is recompiled).
-+            if (mq_ == (PTR(OSMesgQueue))(int32_t)0x800C49E8) {
-+                std::lock_guard lock{pending_direct_mutex};
-+                bool already = false;
-+                for (const auto& pd : pending_direct_sends) {
-+                    if (pd.mq == (int32_t)0x800C49E8) {
-+                        already = true;
-+                        break;
-+                    }
-+                }
-+                if (!already) {
-+                    printf("[dbg] audio-response queue 0x800C49E8 blocked; queuing dummy response\n");
-+                    pending_direct_sends.push_back({(int32_t)0x800C49E8, 0, false, 4});
-+                }
-+            }
              ultramodern::thread_queue_insert(PASS_RDRAM GET_MEMBER(OSMesgQueue, mq_, blocked_on_recv), ultramodern::this_thread());
              ultramodern::run_next_thread_and_wait(PASS_RDRAM1);
          }
@@ -4467,7 +4458,7 @@ index 9944a02..7379c21 100644
      }
  
      if (msg_ != NULLPTR) {
-@@ -152,10 +709,7 @@ bool do_recv(RDRAM_ARG PTR(OSMesgQueue) mq_, PTR(OSMesg) msg_, bool block) {
+@@ -152,10 +689,7 @@ bool do_recv(RDRAM_ARG PTR(OSMesgQueue) mq_, PTR(OSMesg) msg_, bool block) {
      mq->validCount--;
  
      // If any threads were blocked on sending to this message queue, pop the first one and schedule it.
