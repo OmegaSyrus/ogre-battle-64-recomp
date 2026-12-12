@@ -2979,25 +2979,28 @@ holds the evidence.
     load-a-suspend-and-check-`0x30B0` route has not been run in the browser. The
     full native test is session 212's. See
     `docs/HANDOFF-2026-11-23-session216.md`.
-27. **The audio thread rewrites its command list while the microcode reads it
-    (session 220).** The runtime's dummy reply on the audio task queue
-    `0x800C49E8` (`ultramodern/src/mesgqueue.cpp:684-696`), and the shared
-    `OS_EVENT_SP` completion (`events.cpp:341-345`), release `func_80080F78`
-    before its task finishes, so it rebuilds the list at `0x80136110` mid-task.
-    One gate replay crashed after an audio bail (`Unhandled jump target 0x0000`)
-    in `func_80087A90` (reverb `_loadOutputBuffer`) on `d->rs = 0xFF05FF6E`.
-    The race is measured; that it causes this crash is not. Next: `memcmp` the
-    list on a bail, then run `M_AUDTASK` on the submitting thread in the native
-    build as `__EMSCRIPTEN__` already does, and re-run the save repeatability
-    gate (34/35 until then). See `docs/HANDOFF-2026-12-04-session220.md`.
-28. **The Windows machine's vendored trees are older than the repo's patches (session
-    220).** `make patch-check` fails for `patches/n64modernruntime-ob64.patch`,
-    `patches/n64modernruntime-n64recomp.patch` and `patches/n64recomp-ob64.patch`; only
-    RT64 matches. `tools/N64ModernRuntime` has no `rsp_task_mutex` and no inline audio
-    block, so `build-null` and `build-dist` here run an older runtime than the patch
-    describes, and so did every harness measurement. Do not run `make patch-fix` here: it
-    rewrites `patches/` from the stale trees (`tools/patchcheck.py:39`). Syncing means
-    resetting each tree to its upstream commit, `git apply` of the patch, and a rebuild. See `docs/HANDOFF-2026-12-04-session220.md` "Continued".
+27. **The native audio task runs on the task thread, so the audio thread can wake
+    before its task finishes (sessions 226-227).** Upstream session 223 removed the
+    bring-up dummy reply on `0x800C49E8`. A second early-wake source remains:
+    `sp_complete` posts the same `OS_EVENT_SP` message for gfx and audio tasks
+    (`events.cpp`), and with the dummy gone the PR #3 probe still counted 350 early
+    waits in 4500 audio tasks (`OGRE_AUDIO_INLINE=0`). One gate replay in session 226
+    crashed after an audio bail (`Unhandled jump target 0x0000`) in `func_80087A90`
+    (reverb `_loadOutputBuffer`); that link is not proven. PR #3
+    (`fix/native-audio-sync-task`) runs `M_AUDTASK` on the submitting thread in the
+    native build as the browser already does (0 early waits). It was rebased onto
+    upstream `29d4436` on 2026-12-12 (`a197037`, `docs/HANDOFF-2026-12-07-session227.md`
+    on that branch). The save repeatability gate (34/35 in session 226) is re-run
+    after it merges. See `docs/HANDOFF-2026-12-04-session226.md`.
+28. **Vendored trees resynced to the patches (session 227).** `tools/N64ModernRuntime`
+    (`589bbf0`), its `N64Recomp`, `tools/N64Recomp` (`81213c1`) and `tools/RT64`
+    (`4337374`) were reset to their pinned commits, their earlier local state kept as
+    one `git stash` each ("pre-sync 2026-12-12"), and the patches applied with `git
+    apply`. `make patch-check` passes for every patch except
+    `patches/n64recomp-ob64.patch`: it applies, but its hunks sit 1 and 25 lines later
+    than in `81213c1`'s `src/main.cpp`, so it was written against another N64Recomp
+    commit. Do not run `make patch-fix` to quiet that: it rewrites `patches/` from the
+    trees (`tools/patchcheck.py:39`).
 
 Parked, not defects:
 
