@@ -1,0 +1,16 @@
+# ogretest manifest: replay test `load-suspend-to-mission` (tools/ogretest.py replay load-suspend-to-mission)
+name = "load-suspend-to-mission"
+recording = "tests/recordings/load-suspend-to-mission/recording.jsonl"
+save_name = "suspend-mission1.sav"
+sets = ["smoke"]
+xfail = false
+renderer = "null"
+wait_polls = 0
+hang_s = 0.0
+timeout_s = 0.0
+note = "boot, title, Start twice, Load Game, A on SUSPEND DATA, A on Yes, mission scene 0x03 with the winning-condition note"
+source = "debug/out/test-runs/20261204T075403Z-158a-launch"
+until = "bookmark:1"
+promoted_utc = "2026-12-04T07:55:52Z"
+promoted_commit = "1f85c81+dirty"
+expect = ""

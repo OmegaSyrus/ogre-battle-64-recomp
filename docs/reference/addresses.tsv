@@ -235,3 +235,8 @@ address	name	kind	page	section	note	evidence	session	confidence
 0x800C4B50	audio_task_msg	struct	reference/runtime	addresses	task message	the audio task message func_80080F78 sends; OSTask at +0x10 (0x800C4B60), reply queue pointer at +0x50 (0x800C49E8)	227	high
 0x800E8BBC	sp_event_mq	struct	reference/runtime	addresses	OSMesgQueue	0x800E8B14 + 0xA8; func_80089200 waits on it after each task start. The runtime sp_complete() posts one message here per graphics task and per audio task	227	high
 0x80136110	audio_cmd_list	buffer	reference/runtime	addresses		the only audio command list: data_ptr of every audio task ([rsp] task type=2 ... data_ptr=0x80136110)	227	high
+0x8009C7CC	rand	function	reference/runtime	addresses	LCG over 0x800C47D0: seed*0x4E6D+0x3039, returns bits 16..30	0x8009C7D4 lw seed; 0x8009C7DC multu by 0x4E6D; 0x8009C7E4 addiu 0x3039; 211 jal sites	220	high
+0x8009C7C0	srand	function	reference/runtime	addresses	stores a0 at 0x800C47D0	0x8009C7C8 sw a0, 0x47D0(at)	220	high
+0x800C47D0	g_rand_seed	global	reference/runtime	addresses	the rand state word; seeded from osGetTime at boot, so it differs per run	written by srand 0x8009C7C8 and rand 0x8009C7F0	220	high
+0x800764E0	seed_rand_from_clock	function	reference/runtime	addresses	boot init (called from func_80071EB0); osGetTime then srand(low word)	jal osGetTime 0x800765A4; jal srand 0x800765AC with a0=v1	220	high
+0x8016CB44	time_to_hms	function	reference/runtime	addresses	osGetTime divided by 46875000 counts/s, then by 60 and 3600; stores bytes into the struct at a0	jal osGetTime 0x8016CB58; divisor 0x2CB4178 at 0x8016CB68	220	medium

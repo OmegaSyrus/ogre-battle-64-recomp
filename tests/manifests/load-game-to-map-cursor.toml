@@ -1,0 +1,16 @@
+# ogretest manifest: replay test `load-game-to-map-cursor` (tools/ogretest.py replay load-game-to-map-cursor)
+name = "load-game-to-map-cursor"
+recording = "tests/recordings/load-game-to-map-cursor/recording.jsonl"
+save_name = "world-map-sombra1.sav"
+sets = ["smoke"]
+xfail = false
+renderer = "null"
+wait_polls = 0
+hang_s = 0.0
+timeout_s = 0.0
+note = "world-map save (Magnus, Prologue, Alba): title, Load Game, Game Data 1, map 0x05, D-pad right/right/down/left and a stick push; asserts the map cursor (cur/aux) per segment"
+source = "debug/out/test-runs/20261206T052702Z-034a-launch"
+until = "bookmark:1"
+promoted_utc = "2026-12-06T05:30:00Z"
+promoted_commit = "1f85c81+dirty"
+expect = ""

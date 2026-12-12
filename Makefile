@@ -899,3 +899,73 @@ preflight:
 	./tools/preflight.sh
 
 .PHONY: all clean recomp recomp-prep web-mods web-mods-check regenerate cross-bank-report cross-bank-dispatch cross-bank-check bank-split bank-recomp handoffs docs-index docs-check docs-find docs-stats midfunc rsp-recomp stubmap stub-check patch-check patch-fix app dist dist-mods-check dist-zip dist-tar sdl2-static smoke release release-check preflight
+
+# ---------------------------------------------------------------------------
+# Test framework (tools/ogretest.py; the package is tools/ogretest/).
+#
+# Every target here is a thin wrapper, so the tool works where make does not:
+#
+#   make null                          build the headless app (build-null, no RT64)
+#   make test-unit                     the no-ROM unit tests (tests/unit/)
+#   make test-smoke                    boot to the title headless + the smoke tests
+#   make test                          replay every test once, write the report
+#   make test-replay R=<name>          one test, or a recording path
+#   make test-determinism R=<name> N=10  one test N times, with the first divergent word
+#   make test-sweep                    every scene id forced, diffed against tests/baselines/sweep.json
+#   make track-promote S=<session> NAME=<name> [UNTIL=bookmark:K] [XFAIL=1]
+#
+# Reports go to debug/out/test-runs/<run-id>/ (junit.xml, summary.txt). Every
+# game run sets OGRE_NO_AUDIO=1. OGRE_TEST_ROM, OGRE_TEST_SAVES and
+# OGRE_TEST_EXE override the ROM, the save folder and the executable.
+#
+# `make null` on Windows needs a Visual Studio developer environment
+# (vcvars64.bat) so CMake finds clang-cl, the same as `make app`; it stops with
+# that message when VCINSTALLDIR is unset.
+# ---------------------------------------------------------------------------
+PYTHON ?= python3
+OGRETEST := $(PYTHON) tools/ogretest.py
+NULL_BUILD_DIR ?= build-null
+NULL_CMAKE_ARGS ?= $(if $(filter windows,$(DIST_OS)),$(or $(CMAKE_ARGS),-G Ninja -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl),$(CMAKE_ARGS))
+N ?= 10
+
+.PHONY: null null-env-check
+null-env-check:
+	@if [ "$(DIST_OS)" = "windows" ] && [ -z "$$VCINSTALLDIR" ]; then \
+	  echo "make null: run this from a Visual Studio developer environment, so CMake finds clang-cl:"; \
+	  echo "  cmd //c \"call \\\"C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\VC\\Auxiliary\\Build\\vcvars64.bat\\\" && make null\""; \
+	  echo "  (or open an x64 Native Tools prompt and run make null there)"; \
+	  exit 1; \
+	fi
+
+null: null-env-check $(if $(filter 1,$(DIST_STATIC_SDL)),sdl2-static)
+	@test -f $(NULL_BUILD_DIR)/CMakeCache.txt || cmake -S app -B $(NULL_BUILD_DIR) $(NULL_CMAKE_ARGS) \
+	  -DCMAKE_BUILD_TYPE=Release -DOGRE_USE_RT64=OFF $(APP_CMAKE_SDL)
+	@cmake --build $(NULL_BUILD_DIR) --target ogrebattle64 --config Release -j$(JOBS)
+	@echo "null: $(NULL_BUILD_DIR)/$(EXE_NAME) (headless, no GPU)"
+
+.PHONY: test-unit test-smoke test test-replay test-determinism test-sweep track-promote
+test-unit:
+	$(PYTHON) -m unittest discover -s tests/unit -v
+
+test-smoke:
+	$(OGRETEST) run --set smoke
+
+test:
+	$(OGRETEST) run --set all
+
+test-replay:
+	@test -n "$(R)" || { echo "usage: make test-replay R=<test name or recording.jsonl>" >&2; exit 2; }
+	$(OGRETEST) replay "$(R)"
+
+test-determinism:
+	@test -n "$(R)" || { echo "usage: make test-determinism R=<test name or recording.jsonl> [N=10]" >&2; exit 2; }
+	$(OGRETEST) determinism "$(R)" --runs $(N)
+
+test-sweep:
+	$(OGRETEST) sweep
+
+track-promote:
+	@test -n "$(S)" && test -n "$(NAME)" || { echo "usage: make track-promote S=<session folder> NAME=<test name> [UNTIL=bookmark:K] [XFAIL=1]" >&2; exit 2; }
+	$(OGRETEST) promote "$(S)" --name "$(NAME)" $(if $(UNTIL),--until "$(UNTIL)") $(if $(XFAIL),--xfail)
+
+.PHONY: all clean recomp recomp-prep web-mods web-mods-check regenerate cross-bank-report cross-bank-dispatch cross-bank-check bank-split bank-recomp handoffs docs-index docs-check docs-find docs-stats midfunc rsp-recomp stubmap stub-check patch-check patch-fix app dist dist-mods-check dist-zip dist-tar sdl2-static smoke release release-check

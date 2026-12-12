@@ -1,0 +1,16 @@
+# ogretest manifest: replay test `title-load-game-loop` (tools/ogretest.py replay title-load-game-loop)
+name = "title-load-game-loop"
+recording = "tests/recordings/title-load-game-loop/recording.jsonl"
+save_name = "suspend-mission1.sav"
+sets = []
+xfail = false
+renderer = "null"
+wait_polls = 0
+hang_s = 0.0
+timeout_s = 0.0
+note = "L1 long route: title and Load Game three times, B back each time; 8 scene changes, ~101 s of game time"
+source = "debug/out/test-runs/20261204T081145Z-23c3-launch"
+until = "bookmark:1"
+promoted_utc = "2026-12-04T08:14:13Z"
+promoted_commit = "1f85c81+dirty"
+expect = ""

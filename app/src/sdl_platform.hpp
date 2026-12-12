@@ -30,6 +30,13 @@ bool key_down(int digit);
 // Reads the user's `OGRE_CAPTURE_PRESENT` once, so a later `snap` cannot
 // overwrite it. Call once, before the runtime starts its present thread.
 void init_capture_env();
+// Fills `snap`'s capture prefix from the tracking session's `shots/` or
+// `OGRE_SHOT_DIR`. Call once, after track::init and before the renderer starts.
+void init_capture_paths();
+// Ends the input recordings and the tracking session with an end line `reason`
+// and `code`. Every exit path calls it: `quit`, the replay's exit, the bounded
+// run and the window close.
+void test_hooks_finish(const char* reason, int code);
 // The path RT64's presented-frame capture should write to, or nullptr while the
 // capture is off (see the block comment in sdl_platform.cpp). RT64 declares it
 // with C linkage; the namespace here does not change the symbol.

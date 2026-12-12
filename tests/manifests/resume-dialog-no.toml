@@ -1,0 +1,16 @@
+# ogretest manifest: replay test `resume-dialog-no` (tools/ogretest.py replay resume-dialog-no)
+name = "resume-dialog-no"
+recording = "tests/recordings/resume-dialog-no/recording.jsonl"
+save_name = "suspend-mission1.sav"
+sets = []
+xfail = false
+renderer = "null"
+wait_polls = 0
+hang_s = 0.0
+timeout_s = 0.0
+note = "Load Game, A on SUSPEND DATA, Down, A on No: stays on 0x12. Dialog state is not a signature word; the test asserts the scene only."
+source = "debug/out/test-runs/20261204T081421Z-ce09-launch"
+until = "bookmark:1"
+promoted_utc = "2026-12-04T08:16:43Z"
+promoted_commit = "1f85c81+dirty"
+expect = ""

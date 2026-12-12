@@ -75,6 +75,8 @@ extern char** environ;
 #include "overlays.hpp"
 #include "bank_overlays.hpp"
 #include "save_import.hpp"
+#include "input_record.hpp"
+#include "track_session.hpp"
 
 namespace ogre {
 Platform g_platform;
@@ -336,6 +338,8 @@ static void update_gfx(void*) {
         quit = true;
     }
     if (quit) {
+        // The input recordings and the tracking session end with this exit.
+        ogre::console::test_hooks_finish("close", 0);
         // Closing the window is how an *interactive* run ends, so the dumps a
         // bounded run prints on its exit path have to print here too --
         // otherwise a session played by hand (`OGRE_COVER=1` for a coverage
@@ -839,6 +843,55 @@ int main(int argc, char** argv) {
     // port's own 32 KiB image, an emulator wrapper of it, a DexDrive .N64
     // Controller Pak dump or a bare pak; see save_import.cpp.
     ogre::apply_ogre_save(pref_dir, game_id, rom_path);
+
+    // --- test framework: tracking, recording, replay -----------------------------
+    // After the OGRE_SAVE import, so a tracking session's start/start.sav is the
+    // battery the game will read, and before recomp::start, so the first input
+    // poll already goes through the recorder. See input_record.hpp and
+    // track_session.hpp.
+    {
+        std::vector<std::string> enabled_mods;
+        for (const recomp::mods::ModDetails& mod : installed_mods) {
+            if (recomp::mods::is_mod_enabled(mod.mod_id)) {
+                enabled_mods.push_back(mod.mod_id);
+            }
+        }
+        ogre::input_record::set_mods(enabled_mods);
+        ogre::crash_log::set_fatal_hook(ogre::track::on_crash);
+        ogre::track::init(pref_dir,
+                          pref_dir / "saves" / (std::string(game_id.begin(), game_id.end()) + ".bin"));
+        if (const char* path = getenv("OGRE_INPUT_RECORD"); path != nullptr && path[0] != '\0') {
+            std::string error;
+            if (ogre::input_record::start_recording(ogre::input_record::kSinkRecord, path,
+                                                    "record", true, error)) {
+                fprintf(stderr, "[record] recording input to %s\n", path);
+            } else {
+                fprintf(stderr, "[record] %s\n", error.c_str());
+            }
+        }
+        // A forced scene enters without the pre-state a natural path builds.
+        if (const char* scene = getenv("OGRE_SCENE"); scene == nullptr || scene[0] == '\0') {
+            if (const char* forced = getenv("OGRE_FORCE_SCENE"); forced != nullptr && forced[0] != '\0') {
+                ogre::input_record::taint("scene");
+            }
+        } else {
+            ogre::input_record::taint("scene");
+        }
+        if (const char* path = getenv("OGRE_INPUT_REPLAY"); path != nullptr && path[0] != '\0') {
+            std::string error;
+            if (!ogre::input_record::start_replay(path, error)) {
+                // Exit 4 separates an unreadable recording from a mismatch (3).
+                printf("[replay] error file=%s %s\n", path, error.c_str());
+                // The OGRE_INPUT_RECORD file and a tracking session get their
+                // end lines before the process leaves.
+                ogre::console::test_hooks_finish("replay-done", 4);
+                fflush(nullptr);
+                ogre::crash_log::flush();
+                _Exit(4);
+            }
+        }
+        ogre::console::init_capture_paths();
+    }
 
     // --- runtime configuration --------------------------------------------------
     recomp::Configuration cfg;

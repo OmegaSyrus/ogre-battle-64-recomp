@@ -381,6 +381,8 @@ else()
         src/ram_key.cpp
         src/audio_output.cpp
         src/audio_capture.cpp
+        src/input_record.cpp
+        src/track_session.cpp
     )
 endif()
 

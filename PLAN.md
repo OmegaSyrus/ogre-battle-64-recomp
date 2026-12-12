@@ -1187,6 +1187,18 @@ Organize Screen, the credits, the ending and the attract loop.
   run. `OGRE_AUDIO_INLINE=0` restores the task thread. The title arrives about
   0.4 s later at 1x. This is pull request 3 rebased; see
   `docs/HANDOFF-2026-12-07-session227.md`.
+- **A test harness records and replays play (session 220).** The game records
+  controller 0's input with a state signature (`OGRE_INPUT_RECORD`,
+  `app/src/input_record.cpp`) and replays it anchored on that signature
+  (`OGRE_INPUT_REPLAY`). `tools/ogretest.py` launches and drives runs through the
+  console file, replays tests, promotes tracked sessions (`OGRE_TRACK`) and writes
+  `junit.xml`/`summary.txt`. `make test` replays seven tests, including a world-map cursor route from a save
+  made in session 220; `make test-unit` runs
+  149 no-ROM tests; the headless build hashes display lists. The save repeatability
+  gate scored 20/20 on check 2 and 34/35 on check 3; the failed run is a crash in the
+  port's audio path (Open work 27). See `docs/guides/testing.md` and
+  `docs/HANDOFF-2026-12-04-session220.md`.
+
 - **Windows clang-cl build (2026-12-03).** `app/CMakeLists.txt` does not pass
   rabbitizer `-include cstdlib` when `CMAKE_CXX_COMPILER_FRONTEND_VARIANT` is
   MSVC. clang-cl ignores `-include` and then fails on a source file named
@@ -2967,6 +2979,25 @@ holds the evidence.
     load-a-suspend-and-check-`0x30B0` route has not been run in the browser. The
     full native test is session 212's. See
     `docs/HANDOFF-2026-11-23-session216.md`.
+27. **The audio thread rewrites its command list while the microcode reads it
+    (session 220).** The runtime's dummy reply on the audio task queue
+    `0x800C49E8` (`ultramodern/src/mesgqueue.cpp:684-696`), and the shared
+    `OS_EVENT_SP` completion (`events.cpp:341-345`), release `func_80080F78`
+    before its task finishes, so it rebuilds the list at `0x80136110` mid-task.
+    One gate replay crashed after an audio bail (`Unhandled jump target 0x0000`)
+    in `func_80087A90` (reverb `_loadOutputBuffer`) on `d->rs = 0xFF05FF6E`.
+    The race is measured; that it causes this crash is not. Next: `memcmp` the
+    list on a bail, then run `M_AUDTASK` on the submitting thread in the native
+    build as `__EMSCRIPTEN__` already does, and re-run the save repeatability
+    gate (34/35 until then). See `docs/HANDOFF-2026-12-04-session220.md`.
+28. **The Windows machine's vendored trees are older than the repo's patches (session
+    220).** `make patch-check` fails for `patches/n64modernruntime-ob64.patch`,
+    `patches/n64modernruntime-n64recomp.patch` and `patches/n64recomp-ob64.patch`; only
+    RT64 matches. `tools/N64ModernRuntime` has no `rsp_task_mutex` and no inline audio
+    block, so `build-null` and `build-dist` here run an older runtime than the patch
+    describes, and so did every harness measurement. Do not run `make patch-fix` here: it
+    rewrites `patches/` from the stale trees (`tools/patchcheck.py:39`). Syncing means
+    resetting each tree to its upstream commit, `git apply` of the patch, and a rebuild. See `docs/HANDOFF-2026-12-04-session220.md` "Continued".
 
 Parked, not defects:
 

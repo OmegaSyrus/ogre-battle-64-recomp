@@ -21,6 +21,11 @@ void set_directory(const std::filesystem::path& dir);
 // runtime's error message box. `reason` is the message shown to the player.
 void write_error_log(const char* reason);
 
+// A function the fatal handlers call once, after error.log is written, with
+// that file's path. The tracking session uses it to copy the report and end its
+// recording. It runs inside a fatal handler, so it must not block or allocate.
+void set_fatal_hook(void (*hook)(const char* error_log_path));
+
 // Restore stdout/stderr and join the capture threads. Registered with atexit
 // by install(); a bounded run's _Exit path must call it explicitly.
 void flush();

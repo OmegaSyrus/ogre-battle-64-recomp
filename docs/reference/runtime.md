@@ -190,6 +190,26 @@ live call chain of every game thread, then exits 0
 relative to the game. `OGRE_TRACE_HOOKS=1` slows boot several-fold, so a tap
 schedule tuned at 1x misses the title ([AGENTS.md](../../AGENTS.md) rule 9).
 
+## Random numbers and the guest clock
+
+The game has one random-number generator. `func_8009C7CC` is `rand`: it loads the
+seed word `0x800C47D0`, computes `seed * 0x4E6D + 0x3039` (`0x8009C7DC`,
+`0x8009C7E4`), stores the result and returns bits 16..30. 211 `jal` sites in the
+main unit and the bank units call it. `func_8009C7C0` is `srand`: it stores `a0` at
+`0x800C47D0` (`0x8009C7C8`).
+
+The seed comes from the clock. The boot path `func_80071EB0` calls
+`func_800764E0`, which calls `osGetTime` at `0x800765A4` and passes the low word of
+the result to `srand` at `0x800765AC`. In the port `osGetTime` follows host time, so
+each run starts with a different seed. A test that crosses code that calls `rand`
+(battle, AI) is not expected to repeat until the seed is pinned or recorded.
+
+`func_8016CB44` is the only other game caller of `osGetTime`. It divides the count
+by `0x2CB4178` (46 875 000 counts per second, `0x8016CB68`) and then by 60 and
+3600, and stores the parts as bytes into the struct its `a0` names. The remaining
+time reads are libultra's own `osGetCount` callers (`0x80094E34`, `0x80094F70`,
+`0x800953C0`, `0x800971B8`, `0x8009A6DC`).
+
 ## Addresses
 
 <!-- BEGIN GENERATED: addresses:addresses -->
@@ -218,6 +238,11 @@ schedule tuned at 1x misses the title ([AGENTS.md](../../AGENTS.md) rule 9).
 | `0x800C4B50` | `audio_task_msg` | task message | struct | the audio task message func_80080F78 sends; OSTask at +0x10 (0x800C4B60), reply queue pointer at +0x50 (0x800C49E8) | 227 | high |
 | `0x800E8BBC` | `sp_event_mq` | OSMesgQueue | struct | 0x800E8B14 + 0xA8; func_80089200 waits on it after each task start. The runtime sp_complete() posts one message here per graphics task and per audio task | 227 | high |
 | `0x80136110` | `audio_cmd_list` |  | buffer | the only audio command list: data_ptr of every audio task ([rsp] task type=2 ... data_ptr=0x80136110) | 227 | high |
+| `0x8009C7CC` | `rand` | LCG over 0x800C47D0: seed*0x4E6D+0x3039, returns bits 16..30 | function | 0x8009C7D4 lw seed; 0x8009C7DC multu by 0x4E6D; 0x8009C7E4 addiu 0x3039; 211 jal sites | 220 | high |
+| `0x8009C7C0` | `srand` | stores a0 at 0x800C47D0 | function | 0x8009C7C8 sw a0, 0x47D0(at) | 220 | high |
+| `0x800C47D0` | `g_rand_seed` | the rand state word; seeded from osGetTime at boot, so it differs per run | global | written by srand 0x8009C7C8 and rand 0x8009C7F0 | 220 | high |
+| `0x800764E0` | `seed_rand_from_clock` | boot init (called from func_80071EB0); osGetTime then srand(low word) | function | jal osGetTime 0x800765A4; jal srand 0x800765AC with a0=v1 | 220 | high |
+| `0x8016CB44` | `time_to_hms` | osGetTime divided by 46875000 counts/s, then by 60 and 3600; stores bytes into the struct at a0 | function | jal osGetTime 0x8016CB58; divisor 0x2CB4178 at 0x8016CB68 | 220 | medium |
 <!-- END GENERATED: addresses:addresses -->
 
 ## Evidence

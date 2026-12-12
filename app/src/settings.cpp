@@ -46,6 +46,7 @@ int g_refresh_rate_manual_hz = 0;
 SoundMode g_sound = SoundMode::On;
 int g_volume = kVolumeDefaultPercent;
 MouseMode g_mouse = MouseMode::Off;
+bool g_track = false;
 
 // Defined below, after the gate that decides whether the two experimental values
 // are applied at all.
@@ -383,6 +384,12 @@ MouseMode parse_mouse(const std::string& text) {
     return MouseMode::Off;
 }
 
+// `track = off` / `on`, or 0 / 1. A missing key is the default, `off`.
+bool parse_track(const std::string& text) {
+    const std::string value = lowercase(setting_value(text, "track"));
+    return value == "on" || value == "1" || value == "true" || value == "yes";
+}
+
 // `volume = <n>` in percent, clamped to 0..100. A missing or unparsable value
 // is the default, 100.
 int parse_volume(const std::string& text) {
@@ -442,7 +449,10 @@ void write_settings() {
         "volume = " + std::to_string(g_volume) + "\n"
         "# mouse: off or on. on lets the pointer drive the world map's and the\n"
         "# mission field's cursors, including the click and the edge scroll.\n"
-        "mouse = " + lowercase(mouse_mode_label(static_cast<int>(g_mouse))) + "\n";
+        "mouse = " + lowercase(mouse_mode_label(static_cast<int>(g_mouse))) + "\n"
+        "# track: off or on. on records each run as a tracking session in\n"
+        "# sessions/ (the start battery, the input recording, bookmarks).\n"
+        "track = " + std::string(g_track ? "on" : "off") + "\n";
     std::fwrite(text.data(), 1, text.size(), file);
     std::fclose(file);
 }
@@ -905,6 +915,10 @@ int audio_gain_percent() {
     return g_audio_gain.load(std::memory_order_relaxed);
 }
 
+bool track_setting() {
+    return g_track;
+}
+
 std::filesystem::path settings_path(const std::filesystem::path& pref_dir) {
     return pref_dir / "settings.cfg";
 }
@@ -935,6 +949,7 @@ void load_settings(const std::filesystem::path& pref_dir) {
         sound = parse_sound(text);
         volume = parse_volume(text);
         mouse = parse_mouse(text);
+        g_track = parse_track(text);
     }
     if (const int env = env_game_speed(); env != 0) {
         // A developer run names its speed on the command line; the value is

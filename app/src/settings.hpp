@@ -354,6 +354,11 @@ void set_volume_percent(int percent);
 // the main thread (the panel) writes it.
 int audio_gain_percent();
 
+// `track = off|on` (default off): start a tracking session at launch
+// (track_session.hpp). Not shown by the launcher or the overlay; `OGRE_TRACK`
+// overrides it for one run.
+bool track_setting();
+
 // The configuration file's path for a given config directory.
 std::filesystem::path settings_path(const std::filesystem::path& pref_dir);
 

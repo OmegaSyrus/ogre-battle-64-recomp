@@ -1,0 +1,12 @@
+{"t":"header","format":1,"sig_version":1,"rom":"BE6ADAA5C3F8F7A9","commit":"1f85c81+dirty","save":"start.sav","save_fnv64":"7AADF18B363646A5","speed":4,"audio":"none","renderer":"null","env":{"OGRE_BG":"0","OGRE_CONSOLE_FILE":"console.txt","OGRE_EXIT_AFTER_MS":"180000","OGRE_INPUT_RECORD":"recording.jsonl","OGRE_MOD_TEST":"1","OGRE_MOUSE":"off","OGRE_NO_AUDIO":"1","OGRE_PREF_DIR":"pref","OGRE_SAVE":"start.sav","OGRE_SAVE_RESET":"1","OGRE_SCENE_LOG":"1","OGRE_SHOT_DIR":"shots","OGRE_SPEED":"4","OGRE_TEST_COMMIT":"1f85c81+dirty"},"mods":[],"replayable":true,"source":"record"}
+{"t":"seg","i":0,"sig":{"scene":"0000","step":"0000","next":"0000","cur":"00000000","aux":"00"},"b":"0000","x":0,"y":0,"polls":1}
+{"t":"seg","i":1,"sig":{"scene":"0009","step":"0000","next":"0000","cur":"00000000","aux":"00"},"b":"0000","x":0,"y":0,"polls":566}
+{"t":"seg","i":2,"sig":{"scene":"000A","step":"0000","next":"0000","cur":"00000000","aux":"00"},"b":"0000","x":0,"y":0,"polls":978}
+{"t":"seg","i":3,"sig":{"scene":"0004","step":"0000","next":"0000","cur":"00000000","aux":"00"},"b":"0000","x":0,"y":0,"polls":1429}
+{"t":"seg","i":4,"sig":{"scene":"0004","step":"0000","next":"0000","cur":"00000000","aux":"00"},"b":"1000","x":0,"y":0,"polls":6}
+{"t":"seg","i":5,"sig":{"scene":"0004","step":"0000","next":"0000","cur":"00000000","aux":"00"},"b":"0000","x":0,"y":0,"polls":865}
+{"t":"seg","i":6,"sig":{"scene":"0004","step":"0000","next":"0000","cur":"00000000","aux":"00"},"b":"1000","x":0,"y":0,"polls":6}
+{"t":"seg","i":7,"sig":{"scene":"0004","step":"0000","next":"0000","cur":"00000000","aux":"00"},"b":"0000","x":0,"y":0,"polls":28}
+{"t":"mark","n":1,"note":"after two starts","seg":8,"polls_in_seg":841,"sig":{"scene":"0012","step":"0000","next":"0000","cur":"00000000","aux":"00"},"probe":{"mission_cursor":"F5CBF9F5","army":"E7C5DFB7"},"shot":""}
+{"t":"seg","i":8,"sig":{"scene":"0012","step":"0000","next":"0000","cur":"00000000","aux":"00"},"b":"0000","x":0,"y":0,"polls":842}
+{"t":"end","reason":"trimmed","code":0,"segments":9}

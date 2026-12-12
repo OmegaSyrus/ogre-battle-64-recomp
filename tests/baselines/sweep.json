@@ -1,0 +1,156 @@
+{
+  "format": 1,
+  "utc": "2026-12-04T07:24:35Z",
+  "commit": "1f85c81+dirty",
+  "exe": "build-null/ogrebattle64.exe (a copy taken 2026-12-04 07:06Z, with the C++ thread's uncommitted changes)",
+  "exe_sha256": "5cd69704b399ae17",
+  "exit_after_ms": 12000,
+  "speed": 4,
+  "caveat": "Caveat (AGENTS.md rule 9): a forced scene enters without the pre-state a natural path builds, so \"forced scene X crashes\" does not mean scene X is broken. Read the sweep as a diff against its baseline.",
+  "scenes": {
+    "0x01": {
+      "verdict": "pass",
+      "reached": true,
+      "exit": 0,
+      "problems": {}
+    },
+    "0x02": {
+      "verdict": "crash",
+      "reached": true,
+      "exit": 3221225477,
+      "problems": {}
+    },
+    "0x03": {
+      "verdict": "crash",
+      "reached": true,
+      "exit": 3221225477,
+      "problems": {}
+    },
+    "0x04": {
+      "verdict": "pass",
+      "reached": true,
+      "exit": 0,
+      "problems": {}
+    },
+    "0x05": {
+      "verdict": "pass",
+      "reached": true,
+      "exit": 0,
+      "problems": {}
+    },
+    "0x06": {
+      "verdict": "pass",
+      "reached": true,
+      "exit": 0,
+      "problems": {}
+    },
+    "0x07": {
+      "verdict": "pass",
+      "reached": true,
+      "exit": 0,
+      "problems": {}
+    },
+    "0x08": {
+      "verdict": "pass",
+      "reached": true,
+      "exit": 0,
+      "problems": {}
+    },
+    "0x09": {
+      "verdict": "pass",
+      "reached": true,
+      "exit": 0,
+      "problems": {}
+    },
+    "0x0A": {
+      "verdict": "pass",
+      "reached": true,
+      "exit": 0,
+      "problems": {}
+    },
+    "0x0B": {
+      "verdict": "pass",
+      "reached": true,
+      "exit": 0,
+      "problems": {}
+    },
+    "0x0C": {
+      "verdict": "pass",
+      "reached": true,
+      "exit": 0,
+      "problems": {}
+    },
+    "0x0D": {
+      "verdict": "crash",
+      "reached": true,
+      "exit": 3221225477,
+      "problems": {}
+    },
+    "0x0E": {
+      "verdict": "crash",
+      "reached": true,
+      "exit": 3221225477,
+      "problems": {}
+    },
+    "0x0F": {
+      "verdict": "pass",
+      "reached": true,
+      "exit": 0,
+      "problems": {}
+    },
+    "0x10": {
+      "verdict": "pass",
+      "reached": true,
+      "exit": 0,
+      "problems": {}
+    },
+    "0x11": {
+      "verdict": "pass",
+      "reached": true,
+      "exit": 0,
+      "problems": {}
+    },
+    "0x12": {
+      "verdict": "pass",
+      "reached": true,
+      "exit": 0,
+      "problems": {}
+    },
+    "0x13": {
+      "verdict": "pass",
+      "reached": true,
+      "exit": 0,
+      "problems": {}
+    },
+    "0x14": {
+      "verdict": "pass",
+      "reached": true,
+      "exit": 0,
+      "problems": {}
+    },
+    "0x15": {
+      "verdict": "pass",
+      "reached": true,
+      "exit": 0,
+      "problems": {}
+    },
+    "0x16": {
+      "verdict": "pass",
+      "reached": true,
+      "exit": 0,
+      "problems": {}
+    },
+    "0x17": {
+      "verdict": "pass",
+      "reached": true,
+      "exit": 0,
+      "problems": {}
+    },
+    "0x18": {
+      "verdict": "pass",
+      "reached": true,
+      "exit": 0,
+      "problems": {}
+    }
+  }
+}

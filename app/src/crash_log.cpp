@@ -93,6 +93,9 @@ std::atomic<int> g_error_path_idx{-1};
 char g_dump_rdram_path[4096] = {};
 std::atomic<bool> g_has_dump_rdram{false};
 
+std::atomic<void (*)(const char*)> g_fatal_hook{nullptr};
+std::atomic<bool> g_fatal_hook_ran{false};
+
 int g_saved_stdout = -1;
 int g_saved_stderr = -1;
 std::thread g_stdout_thread;
@@ -643,6 +646,16 @@ void write_report(int signal_number, const void* instr, const void* data_addr, i
 
 // --- fatal handlers ---------------------------------------------------------
 
+// The fatal hook, at most once per process, after error.log is written.
+void run_fatal_hook() {
+    void (*hook)(const char*) = g_fatal_hook.load(std::memory_order_acquire);
+    if (hook == nullptr || g_fatal_hook_ran.exchange(true)) {
+        return;
+    }
+    const int path_idx = g_error_path_idx.load(std::memory_order_acquire);
+    hook(path_idx >= 0 ? g_error_paths[path_idx] : "");
+}
+
 void report_signal(int signal_number, const void* instr, const void* data_addr, int access) {
     char reason[64];
     const char* name = signal_name(signal_number);
@@ -658,6 +671,7 @@ void report_signal(int signal_number, const void* instr, const void* data_addr, 
     reason[used++] = ')';
     reason[used] = '\0';
     write_report(signal_number, instr, data_addr, access, reason, true);
+    run_fatal_hook();
 }
 
 #if defined(_WIN32)
@@ -693,6 +707,7 @@ LONG WINAPI unhandled_exception_filter(EXCEPTION_POINTERS* info) {
         data_addr = reinterpret_cast<const void*>(record->ExceptionInformation[1]);
     }
     write_report(-1, instr, data_addr, access, reason, true);
+    run_fatal_hook();
     return EXCEPTION_EXECUTE_HANDLER;
 }
 #else
@@ -730,6 +745,7 @@ void fatal_signal_handler(int signal_number, siginfo_t* info, void* ucontext) {
 
 void terminate_handler() {
     write_report(-1, nullptr, nullptr, -1, "std::terminate (uncaught C++ exception)", true);
+    run_fatal_hook();
     std::_Exit(EXIT_FAILURE);
 }
 
@@ -801,6 +817,10 @@ void install(const std::filesystem::path& dir) {
     static char stdout_buffer[4096];
     std::setvbuf(stdout, stdout_buffer, _IOLBF, sizeof(stdout_buffer));
     std::atexit(flush);
+}
+
+void set_fatal_hook(void (*hook)(const char* error_log_path)) {
+    g_fatal_hook.store(hook, std::memory_order_release);
 }
 
 void write_error_log(const char* reason) {

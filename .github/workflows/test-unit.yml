@@ -1,0 +1,40 @@
+# Run the test framework's no-ROM unit tests on every push and pull request.
+#
+# tests/unit/ exercises tools/ogretest/ without the game: the recording parser
+# and writer, the signature compare, the replay rule against fake poll sources,
+# the console client against a fake console, the runner against a fake game
+# script, promote trimming, the manifest format and the reports. It also fails
+# when app/src/input_record.cpp reads a clock.
+#
+# This job never runs the game. A game run needs the ROM, which stays on
+# machines the developer controls (see `make test-smoke` / `make test`).
+#
+# `make docs-check` runs here too: tools/docindex.py reads only the docs tree
+# and needs neither the ROM nor the generated code.
+name: Unit tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-unit:
+    name: ogretest unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Unit tests
+        run: make test-unit PYTHON=python
+
+      - name: Documentation links and registry
+        run: make docs-check

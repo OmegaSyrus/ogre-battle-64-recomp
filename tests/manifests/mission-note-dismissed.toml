@@ -1,0 +1,16 @@
+# ogretest manifest: replay test `mission-note-dismissed` (tools/ogretest.py replay mission-note-dismissed)
+name = "mission-note-dismissed"
+recording = "tests/recordings/mission-note-dismissed/recording.jsonl"
+save_name = "suspend-mission1.sav"
+sets = []
+xfail = false
+renderer = "null"
+wait_polls = 0
+hang_s = 0.0
+timeout_s = 0.0
+note = "resume into the mission (0x03), A dismisses the winning-condition note; probes mission_cursor and army at the bookmark"
+source = "debug/out/test-runs/20261204T081449Z-7da4-launch"
+until = "bookmark:1"
+promoted_utc = "2026-12-04T08:18:11Z"
+promoted_commit = "1f85c81+dirty"
+expect = ""

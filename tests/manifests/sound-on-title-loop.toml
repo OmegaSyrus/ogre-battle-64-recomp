@@ -1,0 +1,16 @@
+# ogretest manifest: replay test `sound-on-title-loop` (tools/ogretest.py replay sound-on-title-loop)
+name = "sound-on-title-loop"
+recording = "tests/recordings/sound-on-title-loop/recording.jsonl"
+save_name = "suspend-mission1.sav"
+sets = []
+xfail = false
+renderer = "null"
+wait_polls = 0
+hang_s = 0.0
+timeout_s = 0.0
+note = "L2 sound check: recorded with the audio device open (sounds=on, volume=0), replayed with OGRE_NO_AUDIO=1"
+source = "session"
+until = "bookmark:1"
+promoted_utc = "2026-12-04T08:26:03Z"
+promoted_commit = "1f85c81+dirty"
+expect = ""

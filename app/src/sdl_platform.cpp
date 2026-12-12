@@ -7,6 +7,8 @@
 #include "crash_log.hpp"
 #include "input_map.hpp"
 #include "input_repeat.hpp"
+#include "input_record.hpp"
+#include "track_session.hpp"
 #include "map_cursor.hpp"
 #include "mission_cursor.hpp"
 #include "overlay.hpp"
@@ -19,7 +21,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include <librecomp/overlays.hpp>
@@ -1012,6 +1016,8 @@ void pump_sdl_events(Platform& platform, bool* quit) {
         // scheduled is sitting. The recompiled code reports every function
         // entry and return, so the runtime also knows the live call chain.
         fprintf(stderr, "[SDL] exit_after_ms=%u elapsed, stopping\n", budget);
+        // The recordings and the tracking session end here like on `quit`.
+        console::test_hooks_finish("quit", 0);
         // OGRE_DMA_TRACE=1: the process leaves through _exit, so the streamed-DMA
         // summary has to be printed here rather than from an atexit handler.
         dump_dma_trace();
@@ -1738,9 +1744,31 @@ bool write_rdram_image(const char* path, const uint8_t* rdram, std::string& erro
 // This process therefore owns `g_capture_path` for its lifetime, and a toggle
 // cannot invalidate a path RT64 already holds. A path the user set in the
 // environment wins; `snap` then only reports that it cannot toggle it.
-char g_capture_path[] = "/tmp/ogre-shot";
+//
+// `g_capture_path` is `snap`'s prefix. `init_capture_paths` fills it once,
+// before the renderer starts, from the tracking session's `shots/`, else
+// `OGRE_SHOT_DIR`, else the old `/tmp/ogre-shot`. Named shots (`shot <name>`,
+// `bookmark`'s `mark-<n>`) each fill a buffer of a ring of 16 and then publish
+// that buffer's pointer in `g_capture_current`. The buffers are static and never
+// freed. RT64's present thread keeps the pointer it was given through the GPU
+// wait and the file-name snprintf (rt64_present_queue.cpp), so the pointer
+// `ogre_present_capture_path` last returned is pinned in `g_capture_pinned`
+// until its next call, and a shot never writes into the pinned buffer or the
+// published one. A console file with more than 16 shots therefore cannot
+// rewrite a path a present is still using (the session 107 D3D12 crash came
+// from a capture path that changed under the present thread).
+constexpr size_t kCapturePathSize = 1024;
+constexpr size_t kShotRingSize = 16;
+char g_capture_path[kCapturePathSize] = "/tmp/ogre-shot";
+char g_shot_ring[kShotRingSize][kCapturePathSize] = {};
+size_t g_shot_next = 0;
+std::atomic<const char*> g_capture_current{g_capture_path};
+std::atomic<const char*> g_capture_pinned{nullptr};
+std::string g_shot_dir_env;  // OGRE_SHOT_DIR, read once
 const char* g_user_capture_path = nullptr;
-bool g_capture_enabled = false;
+// Written by the main thread after the pointer it publishes (release), read by
+// the present thread before the pointer (acquire).
+std::atomic<bool> g_capture_enabled{false};
 // Wall clock, not frames: `tick()` runs on the main loop, which is not the
 // present rate, so a frame count can elapse between two presents and capture
 // nothing (measured: a 6-tick window wrote no file). The default window is a few
@@ -1749,10 +1777,11 @@ uint64_t g_capture_until_ms = 0;
 constexpr uint32_t kCaptureDefaultMs = 400;
 
 void capture_enable(bool on) {
-    if (g_user_capture_path != nullptr || g_capture_enabled == on) {
+    if (g_user_capture_path != nullptr ||
+        g_capture_enabled.load(std::memory_order_relaxed) == on) {
         return;
     }
-    g_capture_enabled = on;
+    g_capture_enabled.store(on, std::memory_order_release);
 }
 
 // Reads the user's variable once, so `snap` cannot overwrite it and no entry is
@@ -1767,7 +1796,165 @@ extern "C" const char* ogre_present_capture_path() {
     if (g_user_capture_path != nullptr) {
         return g_user_capture_path;
     }
-    return g_capture_enabled ? g_capture_path : nullptr;
+    if (!g_capture_enabled.load(std::memory_order_acquire)) {
+        // The caller holds no path after this call.
+        g_capture_pinned.store(nullptr);
+        return nullptr;
+    }
+    // Pin the published pointer, then confirm it is still the published one: a
+    // shot never writes into the pinned or the published buffer, so the
+    // returned buffer cannot change until the next call replaces the pin.
+    const char* path = g_capture_current.load();
+    for (;;) {
+        g_capture_pinned.store(path);
+        const char* again = g_capture_current.load();
+        if (again == path) {
+            return path;
+        }
+        path = again;
+    }
+}
+
+namespace {
+
+void copy_path(char* out, const std::string& text) {
+    const size_t length = text.size() < kCapturePathSize - 1 ? text.size() : kCapturePathSize - 1;
+    memcpy(out, text.data(), length);
+    out[length] = '\0';
+}
+
+// The folder named shots go to: the tracking session's `shots/`, else
+// `OGRE_SHOT_DIR`, else `/tmp`.
+std::string shot_directory() {
+    const std::string session = ogre::track::shots_dir();
+    if (!session.empty()) {
+        return session;
+    }
+    if (!g_shot_dir_env.empty()) {
+        return g_shot_dir_env;
+    }
+    return "/tmp";
+}
+
+// Why a shot cannot be taken in this run, or nullptr when it can.
+const char* shot_unavailable_reason() {
+#if !defined(OGRE_USE_RT64)
+    return "null renderer";
+#else
+    if (g_user_capture_path != nullptr) {
+        return "OGRE_CAPTURE_PRESENT is set";
+    }
+    return nullptr;
+#endif
+}
+
+// Opens the presented-frame capture for kCaptureDefaultMs into
+// `<shot dir>/<name>`. Returns the prefix, or "" when no capture is available.
+std::string take_named_shot(const std::string& name) {
+    if (shot_unavailable_reason() != nullptr) {
+        return {};
+    }
+    const std::string dir = shot_directory();
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const std::string prefix = dir + "/" + name;
+    // Only this (main) thread publishes, so `current` cannot change here, and
+    // the present thread can only pin a buffer that is or was published.
+    const char* pinned = g_capture_pinned.load();
+    const char* current = g_capture_current.load();
+    char* buffer = nullptr;
+    for (size_t tries = 0; tries < kShotRingSize && buffer == nullptr; tries++) {
+        char* candidate = g_shot_ring[g_shot_next];
+        g_shot_next = (g_shot_next + 1) % kShotRingSize;
+        if (candidate != pinned && candidate != current) {
+            buffer = candidate;
+        }
+    }
+    copy_path(buffer, prefix);
+    g_capture_current.store(buffer);
+    g_capture_until_ms = SDL_GetTicks64() + kCaptureDefaultMs;
+    g_capture_enabled.store(true, std::memory_order_release);
+    return prefix;
+}
+
+}  // namespace
+
+// Fills `snap`'s prefix once, before the renderer starts. See the block comment
+// above `g_capture_path`.
+void init_capture_paths() {
+    if (const char* env = getenv("OGRE_SHOT_DIR"); env != nullptr && env[0] != '\0') {
+        g_shot_dir_env = env;
+    }
+    std::string dir = ogre::track::shots_dir();
+    if (dir.empty()) {
+        dir = g_shot_dir_env;
+    }
+    if (!dir.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        copy_path(g_capture_path, dir + "/ogre-shot");
+    }
+}
+
+// --- test-framework hooks (ogretest) -------------------------------------------
+//
+// The recorder and the tracking session end here on every exit the app takes:
+// `quit`, the replay's own exit, the bounded `OGRE_EXIT_AFTER_MS` exit and the
+// window close (main.cpp). Each writes the end line after the queued lines.
+void test_hooks_finish(const char* reason, int code) {
+    ogre::track::stop(reason, code);
+    ogre::input_record::finish(reason, code);
+}
+
+// Ends the process with `code` from the main thread, the way the bounded run
+// does: no runtime teardown (the game threads are still inside recompiled code),
+// the captured log drained first, then _Exit.
+[[noreturn]] void quit_process(int code, const char* reason) {
+    test_hooks_finish(reason, code);
+    ultramodern::debug_profile_dump();
+    ultramodern::debug_cover_dump();
+    dump_dma_trace();
+    fflush(nullptr);
+    ultramodern::sleep_milliseconds(50);
+    fflush(nullptr);
+    crash_log::flush();
+    _Exit(code);
+}
+
+// `bookmark [note]`: a `mark` line in the recording and a shot named mark-<n>.
+void do_bookmark(const std::string& note) {
+    const int n = ogre::input_record::next_bookmark_number();
+    const std::string name = "mark-" + std::to_string(n);
+    const std::string prefix = take_named_shot(name);
+    // A session's shots are named relative to the session folder.
+    std::string shot = prefix;
+    if (!prefix.empty() && ogre::track::active()) {
+        shot = "shots/" + name;
+    }
+    ogre::input_record::bookmark(note, shot);
+    printf("[console] bookmark n=%d%s%s\n", n, prefix.empty() ? "" : " shot=", prefix.c_str());
+    if (!ogre::input_record::recording()) {
+        printf("[console] bookmark: no recording is active, so no mark line was written\n");
+    }
+    fflush(stdout);
+}
+
+// `shot [name]`.
+void do_shot(const std::string& name_in) {
+    if (const char* why = shot_unavailable_reason()) {
+        printf("[console] shot unavailable (%s)\n", why);
+        fflush(stdout);
+        return;
+    }
+    static uint32_t shot_seq = 0;
+    std::string name = name_in;
+    if (name.empty()) {
+        char text[32];
+        snprintf(text, sizeof(text), "shot-%04u", ++shot_seq);
+        name = text;
+    }
+    printf("[console] shot %s\n", take_named_shot(name).c_str());
+    fflush(stdout);
 }
 
 void console_exec(const std::string& line_in) {
@@ -1776,11 +1963,6 @@ void console_exec(const std::string& line_in) {
         return;
     }
     uint8_t* rdram = ultramodern_get_rdram_base();
-    if (rdram == nullptr) {
-        printf("[console] RDRAM not mapped yet; ignoring \"%s\"\n", line.c_str());
-        fflush(stdout);
-        return;
-    }
     std::string tok[kConsoleMaxTokens];
     size_t ntok = 0;
     {
@@ -1796,6 +1978,14 @@ void console_exec(const std::string& line_in) {
         return;
     }
     const std::string cmd = lower_copy(tok[0]);
+    // The commands that do not read guest RAM run before RDRAM is mapped too.
+    const bool needs_rdram = !(cmd == "help" || cmd == "echo" || cmd == "quit" ||
+                               cmd == "bookmark" || cmd == "shot" || cmd == "track");
+    if (rdram == nullptr && needs_rdram) {
+        printf("[console] RDRAM not mapped yet; ignoring \"%s\"\n", line.c_str());
+        fflush(stdout);
+        return;
+    }
     printf("[console] > %s\n", line.c_str());
 
     auto num = [&](size_t idx, uint32_t def) -> uint32_t {
@@ -1805,8 +1995,48 @@ void console_exec(const std::string& line_in) {
         }
         return def;
     };
+    // The rest of the line after the command word, as typed.
+    auto rest = [&]() -> std::string {
+        const size_t space = line.find_first_of(" \t");
+        return space == std::string::npos ? std::string() : trim_copy(line.substr(space));
+    };
 
-    if (cmd == "help") {
+    if (cmd == "echo") {
+        // ogretest's `ctl` appends `echo <id>` to every command and reads the run
+        // log up to this line, so it knows the command before it has run.
+        printf("[console] echo %s\n", rest().c_str());
+    } else if (cmd == "quit") {
+        // Decimal exit code, default 0.
+        const int code = (ntok > 1) ? atoi(tok[1].c_str()) : 0;
+        printf("[console] quit %d\n", code);
+        fflush(stdout);
+        quit_process(code, "quit");
+    } else if (cmd == "bookmark") {
+        do_bookmark(rest());
+    } else if (cmd == "shot") {
+        do_shot(ntok > 1 ? tok[1] : std::string());
+    } else if (cmd == "track") {
+        const std::string arg = ntok > 1 ? lower_copy(tok[1]) : std::string();
+        if (arg == "on") {
+            std::string message;
+            if (ogre::track::start_midrun(message)) {
+                printf("[console] track on: %s (replayable:false)\n", message.c_str());
+            } else {
+                printf("[console] track on failed: %s\n", message.c_str());
+            }
+        } else if (arg == "off") {
+            if (ogre::track::active()) {
+                const std::string dir = ogre::track::session_dir();
+                ogre::track::stop("track-off", 0);
+                printf("[console] track off: %s\n", dir.c_str());
+            } else {
+                printf("[console] track off: no session is active\n");
+            }
+        } else {
+            printf("[console] track on|off (now %s%s)\n", ogre::track::active() ? "on: " : "off",
+                   ogre::track::session_dir().c_str());
+        }
+    } else if (cmd == "help") {
         printf("[console] r/rh/rb/rk <addr> [n] | d <addr> [len] | f <value> [max] | fb <hex> [max]\n"
                "[console] s <addr> [len] [max] | k <addr> [len] | w <addr> <value> | c\n"
                "[console] dmatrace        (print the streamed-DMA bases seen so far; needs OGRE_DMA_TRACE=1)\n"
@@ -1819,7 +2049,14 @@ void console_exec(const std::string& line_in) {
                "[console] save [path]   (checkpoint: RDRAM + overlay state; bare `save` writes\n"
                "[console]                /tmp/ogre-checkpoint-NNNN.ckpt)\n"
                "[console] load [path]   (restore a checkpoint this build wrote; bare `load` uses\n"
-               "[console]                the most recent bare `save`)\n");
+               "[console]                the most recent bare `save`)\n"
+               "[console] echo <id>     (prints `[console] echo <id>`; ogretest's command marker)\n"
+               "[console] quit [code]   (end the recordings and exit with that code, default 0)\n"
+               "[console] bookmark [note] (a mark line in the recording plus a shot mark-<n>)\n"
+               "[console] shot [name]   (400 ms of presented frames as <shot dir>/<name>.<n>.ppm;\n"
+               "[console]                the shot dir is the session's shots/, OGRE_SHOT_DIR or /tmp)\n"
+               "[console] track on|off  (start or end a tracking session; one started mid-run\n"
+               "[console]                is not replayable)\n");
     } else if (cmd == "press") {
         bool ok = true;
         const uint16_t mask = (ntok > 1) ? parse_button_combo(tok[1], ok) : 0;
@@ -1982,17 +2219,25 @@ void console_exec(const std::string& line_in) {
         } else {
             memcpy(rdram + (addr & 0x1FFFFFFFu), &value, 4);
             printf("[console] wrote %08X to 0x%08X\n", value, addr);
+            // A guest-RAM write is state the game did not make itself.
+            ogre::input_record::taint("w");
         }
     } else if (cmd == "c") {
+        // `root` is g_root_scene_id (D_800E8214, read at the dispatcher loop top,
+        // 0x80075DA8). `pending` is the scene request D_800C4C26 (0xFFFF while
+        // no change is pending); `spin` repeats it under its older name.
+        // docs/reference/scene-dispatch.md. `scene=` stays first: ogretest
+        // parses it.
         const uint32_t scene = console_half(rdram, 0x800E810Eu);
-        const uint32_t pending = console_half(rdram, 0x800E8214u);
+        const uint32_t root = console_half(rdram, 0x800E8214u);
         const uint32_t desc = console_word(rdram, 0x800E8294u);
         const uint32_t mask = desc ? console_word(rdram, desc + 0x10u) : 0;
         const uint32_t step = console_half(rdram, 0x8018F1C0u);
         const uint32_t next = console_half(rdram, 0x8018F1C2u);
-        const uint32_t spin = console_half(rdram, 0x800C4C26u);
-        printf("[console] scene=0x%04X pending=0x%04X desc=0x%08X mask=0x%08X step=%u next=0x%04X spin=0x%04X\n",
-               scene, pending, desc, mask, step, next, spin);
+        const uint32_t pending = console_half(rdram, 0x800C4C26u);
+        printf("[console] scene=0x%04X root=0x%04X pending=0x%04X desc=0x%08X mask=0x%08X step=%u "
+               "next=0x%04X spin=0x%04X\n",
+               scene, root, pending, desc, mask, step, next, pending);
     } else if (cmd == "dmatrace" || cmd == "dm") {
         // Print the accumulated streamed-DMA bases *now* instead of only on the
         // bounded-run exit path (`OGRE_DMA_TRACE=1` + `OGRE_DMA_TRACE_FULL=1`).
@@ -2060,9 +2305,10 @@ void console_exec(const std::string& line_in) {
         } else {
             const uint32_t window_ms = (ntok > 2) ? num(2, kCaptureDefaultMs) : kCaptureDefaultMs;
             g_capture_until_ms = SDL_GetTicks64() + window_ms;
+            g_capture_current.store(g_capture_path);
             capture_enable(true);
             printf("[console] snap: capturing presented frames for %u ms to "
-                   "/tmp/ogre-shot.<present>.ppm\n", window_ms);
+                   "%s.<present>.ppm\n", window_ms, g_capture_path);
         }
     } else if (cmd == "save" || cmd == "load") {
         // Checkpoints: see the block comment above `write_checkpoint`. The file
@@ -2106,6 +2352,7 @@ void console_exec(const std::string& line_in) {
             const uint32_t before_scene = console_half(rdram, 0x800E810Eu);
             const uint32_t before_step = console_half(rdram, 0x8018F1C0u);
             if (read_checkpoint(path.c_str(), rdram, error)) {
+                ogre::input_record::taint("load");
                 printf("[console] checkpoint loaded from %s (%d thread(s) parked)\n", path.c_str(),
                        parked);
                 printf("[console]   scene 0x%04X step=%u -> scene 0x%04X step=%u\n",
@@ -2183,15 +2430,75 @@ static bool key_trigger_enabled() {
     return enabled;
 }
 
+// The recorder's main-thread half, once per frame: write the queued lines, taint
+// a speed change, act on the replay's exit request, and the tracking keys.
+static void test_hooks_tick() {
+    ogre::input_record::drain();
+
+    // A speed change mid-run moves the game's timeline relative to the input.
+    {
+        static int last_speed = -1;
+        if (ogre::input_record::recording()) {
+            const int speed = ogre::game_speed();
+            if (last_speed >= 0 && speed != last_speed) {
+                ogre::input_record::taint("speed");
+            }
+            last_speed = speed;
+        }
+    }
+
+    // OGRE_REPLAY_EXIT=1: the player has finished. A mismatch first takes a
+    // shot when a capture is available, then the process ends with 3; ok ends
+    // with 0.
+    int code = 0;
+    bool mismatch = false;
+    if (ogre::input_record::exit_requested(code, mismatch)) {
+        static uint64_t deadline = 0;
+        if (deadline == 0) {
+            deadline = SDL_GetTicks64();
+            if (mismatch && shot_unavailable_reason() == nullptr) {
+                printf("[replay] shot %s\n", take_named_shot("replay-mismatch").c_str());
+                fflush(stdout);
+                deadline += kCaptureDefaultMs + 100;
+            }
+        }
+        if (SDL_GetTicks64() >= deadline) {
+            quit_process(code, "replay-done");
+        }
+    }
+
+    // While a tracking session is on: key 1 is a bookmark, key 2 a shot. These
+    // do not need OGRE_KEY_<n> and do not turn on the watched command file.
+    // The Esc overlay owns the keyboard while it is open (a rebind or a typed
+    // value can be a digit), so the keys do nothing there, as the speed keys.
+    if (ogre::track::active()) {
+        static bool was_down[3] = {};
+        for (int digit = 1; digit <= 2; digit++) {
+            const bool down = key_down(digit) && !ogre::overlay_visible();
+            if (down && !was_down[digit]) {
+                if (digit == 1) {
+                    do_bookmark("key 1");
+                } else {
+                    do_shot(std::string());
+                }
+            }
+            was_down[digit] = down;
+        }
+    }
+}
+
 // Poll the watched command file and the number-key triggers. Returns true when
 // a command ran, so the caller can skip other edge handling for that frame.
 bool tick() {
+    test_hooks_tick();
+
     // `snap`'s presented-frame capture runs for a short wall-clock window so a
     // present lands inside it, then goes off again. This runs before the
     // trigger checks so a `snap` in the same frame still counts, and it runs
     // even with the console off because `OGRE_CONSOLE_ON_CMD` can execute one.
     // The clock is SDL's, so `OGRE_SPEED` does not stretch the window.
-    if (g_capture_enabled && SDL_GetTicks64() >= g_capture_until_ms) {
+    if (g_capture_enabled.load(std::memory_order_relaxed) &&
+        SDL_GetTicks64() >= g_capture_until_ms) {
         capture_enable(false);
     }
 
@@ -2286,7 +2593,9 @@ static void poll_input() {
     // controller *state* from another thread is fine; only pumping is not.
 }
 
-static bool get_input(int controller_num, uint16_t* buttons, float* x, float* y) {
+// The live sources merged: keyboard, pads, the console's `press`, the scripted
+// taps and the mouse hooks. `get_input` below is the runtime's callback.
+static bool get_input_live(int controller_num, uint16_t* buttons, float* x, float* y) {
     // The in-game overlay (Esc) owns the keyboard while it is open. The game
     // still runs behind it, so report an idle pad rather than a disconnected
     // one: a `false` here would make the game's own menus say "no controller".
@@ -2377,6 +2686,17 @@ static bool get_input(int controller_num, uint16_t* buttons, float* x, float* y)
     }
     *buttons = out_buttons;
     return true;
+}
+
+// The runtime's input callback. Controller 0 goes through the input recorder
+// and replay player (input_record.hpp) when either is on: the player replaces
+// every live source, including the overlay's idle pad, and the recorder writes
+// what the game receives. Off, this costs one relaxed atomic load.
+static bool get_input(int controller_num, uint16_t* buttons, float* x, float* y) {
+    if (controller_num == 0 && ogre::input_record::active()) {
+        return ogre::input_record::poll(controller_num, buttons, x, y, get_input_live);
+    }
+    return get_input_live(controller_num, buttons, x, y);
 }
 
 static void set_rumble(int controller_num, bool rumble) {

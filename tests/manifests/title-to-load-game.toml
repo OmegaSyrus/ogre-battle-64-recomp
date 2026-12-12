@@ -1,0 +1,16 @@
+# ogretest manifest: replay test `title-to-load-game` (tools/ogretest.py replay title-to-load-game)
+name = "title-to-load-game"
+recording = "tests/recordings/title-to-load-game/recording.jsonl"
+save_name = "suspend-mission1.sav"
+sets = ["smoke"]
+xfail = false
+renderer = "null"
+wait_polls = 0
+hang_s = 0.0
+timeout_s = 0.0
+note = "boot to the title, Start twice, Load Game screen (scene 0x12)"
+source = "20261204T071213Z-0cce-launch"
+until = "bookmark:1"
+promoted_utc = "2026-12-04T07:18:12Z"
+promoted_commit = "1f85c81+dirty"
+expect = ""
