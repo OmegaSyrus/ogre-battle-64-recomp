@@ -11,7 +11,7 @@ exits. The manifest chooses what is checked:
     audio_silence = []         # scenes that must be silent
     audio_device_model = false # OGRE_AUDIO_CAPTURE_DEVICE_MODEL=1 (changes pacing)
     audio_rate_tolerance = 0.0 # |production - 1| limit; 0 is off. Needs the model.
-    audio_max_gap_ms = 0       # longest wall gap between buffers; 0 means 250
+    audio_max_gap_ms = 0       # longest wall gap between buffers; 0 means 500
     audio_max_clicks = 0       # buffer-boundary clicks allowed
 
 Every check also requires no clipping run. `OGRE_TEST_AUDIO=off|report|check`
@@ -35,7 +35,9 @@ from pathlib import Path
 from . import paths
 
 MODES = ("check", "report", "off")
-DEFAULT_MAX_GAP_MS = 250
+# A loaded host stretched replays 2-5 times and produced 232-311 ms gaps in both
+# audio modes (session 229); a gap above this is reported as an audio failure.
+DEFAULT_MAX_GAP_MS = 500
 WAV_NAME = "audio.wav"
 
 _audiocheck = None

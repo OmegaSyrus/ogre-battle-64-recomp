@@ -150,7 +150,7 @@ The manifest chooses the checks:
 | `audio_silence` | `[]` | scene ids that must be below -45 dBFS |
 | `audio_device_model` | `false` | `OGRE_AUDIO_CAPTURE_DEVICE_MODEL=1`: pace the deviceless run like an output device. It changes the game's pacing, so a recording made without it may replay differently |
 | `audio_rate_tolerance` | `0` (off) | the limit on \|production - 1\|; needs `audio_device_model` |
-| `audio_max_gap_ms` | `0` (250) | the longest wall-clock gap between two AI buffers |
+| `audio_max_gap_ms` | `0` (500) | the longest wall-clock gap between two AI buffers. Replays slowed 2-5 times by a loaded host reached 311 ms |
 | `audio_max_clicks` | `0` | buffer-boundary discontinuities allowed |
 
 `check` always requires a capture and no clipping run. `OGRE_TEST_AUDIO=off|report|check`
@@ -163,6 +163,13 @@ A passing replay that fails an audio check becomes `fail` with kind `audio`.
 Production is audio seconds over wall seconds. Without the device model a deviceless run
 produces about 1.035 times the speed (the AI never reads busy), so the replays at
 `OGRE_SPEED=4` read about 4.1; the number is reported and not checked.
+
+On upstream's runtime, where the audio task runs on the SP task thread,
+`title-to-load-game`, `title-load-game-loop` and `load-game-to-map-cursor` fail with 2-4
+buffer-boundary discontinuities each. An A/B with PR #3's runtime gave 0 discontinuities in 9
+inline replays and 104 in 7 of 9 replays with `OGRE_AUDIO_INLINE=0`
+(`docs/HANDOFF-2026-12-12-session229.md`). These three tests pass the audio checks once the
+audio task runs inline.
 
 ## Driving a run from an agent
 
