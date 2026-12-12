@@ -1,6 +1,6 @@
 # Session 229 handoff — the game's audio can be captured and checked without an output device
 
-> **Summary.** Session 229 handoff — **the game's audio can be captured and checked without an output device.** `OGRE_AUDIO_CAPTURE=<path.wav>` writes every AI buffer to a WAV file, left channel first, before the SOUNDS/VOLUME gain and before the device check, so it works under `OGRE_NO_AUDIO=1`. A `.idx` file next to it records each buffer's wall-clock time and scene. `OGRE_AUDIO_CAPTURE_DEVICE_MODEL=1` makes a deviceless run report the queue depth an output device would have. `tools/audiocheck.py` measures a capture and `--check` turns it into an assertion. Two findings: stereo is probably reversed in both builds, and the mission scene produces 0.915 of real time.
+> **Summary.** Session 229 handoff — **the game's audio can be captured and checked without an output device.** `OGRE_AUDIO_CAPTURE=<path.wav>` writes every AI buffer to a WAV file, left channel first, before the SOUNDS/VOLUME gain and before the device check, so it works under `OGRE_NO_AUDIO=1`. A `.idx` file next to it records each buffer's wall-clock time and scene. `OGRE_AUDIO_CAPTURE_DEVICE_MODEL=1` makes a deviceless run report the queue depth an output device would have. `tools/audiocheck.py` measures a capture and `--check` turns it into an assertion. Three findings: stereo is probably reversed in both builds, the mission scene produces 0.915 of real time, and the task-thread audio path makes waveform discontinuities that PR #3's inline path removes (0 of 9 replays against 7 of 9).
 
 ## Goal
 
@@ -92,6 +92,33 @@ earlier deficit.
    test. Playback is unchanged; the developer should confirm by ear first.
 2. **The mission scene produces 0.915 of real time.** A real output device would
    underrun there. The cause is not established.
+
+## The task-thread audio path clicks (A/B on the test harness)
+
+The test harness (branch `test-harness`) checks every replay's capture. On a build
+with upstream's runtime, three replays at `OGRE_SPEED=4` failed with 2-4
+buffer-boundary discontinuities each: smooth waveform on both sides of the
+boundary, the same RMS on both sides, and a step of 4655-8731 against a typical
+step of 154-702 (for example `3798 -> -2429`). No buffer repeated an earlier one.
+
+The same harness code was built against PR #3's runtime
+(`debug/out/session227/pr3-rt`, `M_AUDTASK` inline) and the three tests replayed
+three times in each mode:
+
+| mode | runs with discontinuities | discontinuities per run |
+|---|---|---|
+| inline (PR #3 default) | 0 of 9 | 0 in every run |
+| `OGRE_AUDIO_INLINE=0` (the task thread, as upstream) | 7 of 9 | 1, 7, 21, 18, 1, 54, 0, 2, 0 |
+
+So the discontinuities come from the task-thread path, which lets the audio
+thread wake before its task finishes (PR #3's probe counted 350 early waits in
+4500 tasks).
+
+Rounds 1 and 2 ran 2-5 times slower than round 3 in both modes (124-210 s against
+24-62 s for the same replays). The host was loaded by something outside the
+runs. Those runs produced longest gaps of 232-311 ms between buffers and two
+`scene` timeouts at the title (one per mode); round 3 passed every replay in
+inline mode. The harness's gap limit is 500 ms for that reason.
 
 ## Verification
 
