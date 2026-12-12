@@ -1154,8 +1154,9 @@ Organize Screen, the credits, the ending and the attract loop.
   deviceless run like an output device. `tools/audiocheck.py` measures the
   production rate, gaps, clipping, boundary clicks, silence and per-scene level,
   and `--check` turns it into an assertion. First findings, in `docs/BACKLOG.md`
-  §3: stereo is probably reversed in both builds, and the mission scene produces
-  0.915 of real time. See `docs/HANDOFF-2026-12-12-session229.md`.
+  §3: stereo is probably reversed in both builds, and the task-thread audio path
+  makes waveform discontinuities that PR #3 removes. See
+  `docs/HANDOFF-2026-12-12-session229.md`.
 
 - **Item Randomizer save-load SIGBUS fixed and open-work backlog documented (session 220).**
   `context_from_regenerated_list` (`tools/N64ModernRuntime/librecomp/src/mods.cpp`)

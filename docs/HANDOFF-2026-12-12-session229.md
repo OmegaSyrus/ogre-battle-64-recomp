@@ -1,6 +1,6 @@
 # Session 229 handoff — the game's audio can be captured and checked without an output device
 
-> **Summary.** Session 229 handoff — **the game's audio can be captured and checked without an output device.** `OGRE_AUDIO_CAPTURE=<path.wav>` writes every AI buffer to a WAV file, left channel first, before the SOUNDS/VOLUME gain and before the device check, so it works under `OGRE_NO_AUDIO=1`. A `.idx` file next to it records each buffer's wall-clock time and scene. `OGRE_AUDIO_CAPTURE_DEVICE_MODEL=1` makes a deviceless run report the queue depth an output device would have. `tools/audiocheck.py` measures a capture and `--check` turns it into an assertion. Three findings: stereo is probably reversed in both builds, the mission scene produces 0.915 of real time, and the task-thread audio path makes waveform discontinuities that PR #3's inline path removes (0 of 9 replays against 7 of 9).
+> **Summary.** Session 229 handoff — **the game's audio can be captured and checked without an output device.** `OGRE_AUDIO_CAPTURE=<path.wav>` writes every AI buffer to a WAV file, left channel first, before the SOUNDS/VOLUME gain and before the device check, so it works under `OGRE_NO_AUDIO=1`. A `.idx` file next to it records each buffer's wall-clock time and scene. `OGRE_AUDIO_CAPTURE_DEVICE_MODEL=1` makes a deviceless run report the queue depth an output device would have. `tools/audiocheck.py` measures a capture and `--check` turns it into an assertion. Findings: stereo is probably reversed in both builds, a 0.915 mission-scene production rate that session 230 traced to host load, and the task-thread audio path makes waveform discontinuities that PR #3's inline path removes (0 of 9 replays against 7 of 9).
 
 ## Goal
 
@@ -90,8 +90,10 @@ earlier deficit.
    as left. By the word layout above, both play the right sample on the left.
    This rests on the AI word layout and Zelda64Recomp's code, not on a listening
    test. Playback is unchanged; the developer should confirm by ear first.
-2. **The mission scene produces 0.915 of real time.** A real output device would
-   underrun there. The cause is not established.
+2. **The mission scene produced 0.915 of real time in this run.** Session 230
+   ran the route 12 times over three builds: nine runs read 0.997-1.000, and the
+   three low runs fall in all three builds and coincide with host slowdowns. It
+   follows host load and is not a port defect.
 
 ## The task-thread audio path clicks (A/B on the test harness)
 
