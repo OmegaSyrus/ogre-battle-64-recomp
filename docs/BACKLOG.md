@@ -29,7 +29,8 @@ No active deterministic crashes remain. `PLAN.md` item 16 (Item Randomizer save-
 
 ### Load Game book: dark 1 px dashes on the right page (session 228)
 - **State:** Scene `0x12` shows scattered dark 1 px vertical and horizontal dashes on the right page, around the GAME DATA frames and through the slot text, on `build-dist` (RT64, D3D12). Seen in every Load Game capture with either test save, and in the committed proof `docs/proofs/native-load-game-prologue.png`. The left page has none.
-- **Next step:** Run the five rule 8 checks before reading the display list. The lead is GLideN64's `[OGREBATTLE64] graphics2D\enableTexCoordBounds=1` ("prevents garbage due to fetching out of texture bounds", AGENTS.md rule 8): a texrect that samples past its tile's bounds.
+- **Measured (session 230):** the dashes do not depend on resolution or on RT64's 2D-rectangle upscaling. Load Game from `world-map-sombra1.sav` on `build-dist`, the last present of a 26 s run, thin dark pixels counted on the right page: 711 at RESOLUTION native (RT64 `Original`, 1x), 711 with `OGRE_UPSCALE_2D=scaled` and `all` (the four images byte-identical), and 726 at `OGRE_RESOLUTION=2x`. `upscale2D` affects only `G_TEXRECT`, so the page is not drawn by rectangles that mode changes, and GLideN64's `enableTexCoordBounds` (which acts only above native resolution) does not explain it.
+- **Next step:** Ask the developer whether the real game shows these dashes. If not, capture the same screen in an LLE reference (parallel-RDP) and compare, then read the right page's draws with the GBI from the ucode hash (AGENTS.md rule 8).
 - **Evidence:** local captures `loadgame.png` and `loadgame-crop.png` from a Windows bug-hunt run on 2026-12-12 (not committed), and the committed `docs/proofs/native-load-game-prologue.png`.
 
 ## 3. Release Hygiene, Diagnostics & Audio
