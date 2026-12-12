@@ -133,6 +133,37 @@ poll 30 matched 21 of 30 title replays; the player accepts the recorded hash any
 the manifest sets `dl = "strict"` (`OGRE_REPLAY_DL=strict`). A hash proves the game
 submitted the same drawing; it says nothing about how a renderer drew it.
 
+## Audio checks
+
+Every replay records the game's audio (`OGRE_AUDIO_CAPTURE=<run>/audio.wav`; the run keeps
+`OGRE_NO_AUDIO=1`) and measures it with `tools/audiocheck.py` after the game exits
+(`tools/ogretest/audio.py`). The numbers go in the test's details, as junit properties
+(`audio_seconds`, `audio_rms_dbfs`, `audio_production`, `audio_max_gap_ms`,
+`audio_boundary_clicks`, `audio_clip_runs`, `audio_stereo`) and in `<run>/audio.json`.
+
+The manifest chooses the checks:
+
+| key | default | meaning |
+|---|---|---|
+| `audio` | `"check"` | `check` fails a passing replay on an audio failure; `report` records only; `off` does not capture |
+| `audio_sound` | `[]` | scene ids (hex strings) whose RMS must be at least -45 dBFS |
+| `audio_silence` | `[]` | scene ids that must be below -45 dBFS |
+| `audio_device_model` | `false` | `OGRE_AUDIO_CAPTURE_DEVICE_MODEL=1`: pace the deviceless run like an output device. It changes the game's pacing, so a recording made without it may replay differently |
+| `audio_rate_tolerance` | `0` (off) | the limit on \|production - 1\|; needs `audio_device_model` |
+| `audio_max_gap_ms` | `0` (250) | the longest wall-clock gap between two AI buffers |
+| `audio_max_clicks` | `0` | buffer-boundary discontinuities allowed |
+
+`check` always requires a capture and no clipping run. `OGRE_TEST_AUDIO=off|report|check`
+overrides the mode for every test in one run. The smoke check `boot-title` requires audible
+audio in scene `0x04`.
+
+A replay that already failed keeps its own result; the audio lines are added to its details.
+A passing replay that fails an audio check becomes `fail` with kind `audio`.
+
+Production is audio seconds over wall seconds. Without the device model a deviceless run
+produces about 1.035 times the speed (the AI never reads busy), so the replays at
+`OGRE_SPEED=4` read about 4.1; the number is reported and not checked.
+
 ## Driving a run from an agent
 
 AGENTS.md rules 9 and 11 allow an agent to use the harness, and drive the game through it,

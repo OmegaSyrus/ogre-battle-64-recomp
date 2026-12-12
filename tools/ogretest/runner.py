@@ -25,6 +25,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import audio as audio_mod
 from . import launcher, manifest as manifest_mod, paths, recording, report, shots
 from .console import ConsoleClient, ConsoleError
 from .launcher import GameRun, LaunchConfig, LaunchError, LogTail, Skip
@@ -58,6 +59,7 @@ class ReplaySpec:
     replay_cmd: str = ""
     expect: str = ""            # xfail: the failure signature recorded at promote time
     dl_strict: bool = False     # OGRE_REPLAY_DL=strict
+    audio: audio_mod.AudioSpec = field(default_factory=audio_mod.AudioSpec)
 
 
 def derive_limits(rec: recording.Recording, wait_polls: int | None) -> tuple[float, float]:
@@ -79,7 +81,7 @@ def spec_from_manifest(m: manifest_mod.Manifest, gpu: bool = False) -> ReplaySpe
     return ReplaySpec(name=m.name, recording=m.recording_path(), save=m.save_path(), xfail=m.xfail,
                       gpu=gpu or m.renderer == "rt64", wait_polls=m.wait_polls or None,
                       hang_s=m.hang_s, timeout_s=m.timeout_s, expect=m.expect,
-                      dl_strict=m.dl == "strict",
+                      dl_strict=m.dl == "strict", audio=m.audio_spec(),
                       replay_cmd=f"{paths.tool_cmd('replay', m.name)}  (or: make test-replay R={m.name})")
 
 
@@ -158,6 +160,7 @@ def replay_once(spec: ReplaySpec, run_dir: Path, verbose: bool = False,
     extra = dict(spec.extra_env)
     if spec.dl_strict:
         extra["OGRE_REPLAY_DL"] = "strict"
+    extra.update(audio_mod.env(spec.audio, run_dir))
     cfg = LaunchConfig(run_dir=run_dir, exe=exe, rom=rom, save=spec.save, speed=rec.speed,
                        record=True, replay=src, replay_exit=True, wait_polls=spec.wait_polls,
                        extra_env=extra, label=spec.name)
@@ -305,6 +308,7 @@ def replay_once(spec: ReplaySpec, run_dir: Path, verbose: bool = False,
         res.details.extend(crash_lines)
         if last_seg >= 0:
             res.seg = last_seg
+    audio_mod.evaluate(spec.audio, run_dir, res)
     unchanged = game.save_unchanged()
     if unchanged is False:
         res.status, res.kind = "fail", "save-changed"
@@ -422,8 +426,11 @@ def boot_title_check(run_dir: Path, exit_after_ms: int = 20000, exe: Path | None
                             run_dir=paths.rel(run_dir),
                             replay_cmd=paths.tool_cmd("run", "--set", "smoke"))
     exe = exe or paths.exe_path(False)
+    # The title plays music: the smoke run also requires audible audio in 0x04.
+    title_audio = audio_mod.AudioSpec(mode="check", sound=["04"])
     cfg = LaunchConfig(run_dir=run_dir, exe=exe, rom=paths.rom_path(), record=False, console=False,
-                       exit_after_ms=exit_after_ms, scene="title", label="boot-title")
+                       exit_after_ms=exit_after_ms, scene="title", label="boot-title",
+                       extra_env=audio_mod.env(title_audio, run_dir))
     try:
         game, code, killed = launcher.run_bounded(cfg, exit_after_ms / 1000.0 + 60.0)
     except Skip as e:
@@ -448,6 +455,7 @@ def boot_title_check(run_dir: Path, exit_after_ms: int = 20000, exe: Path | None
         res.status, res.kind, res.message = "fail", "unreached", "the title scene 0x04 never became active"
     else:
         res.status, res.kind, res.message = "pass", "ok", "title reached; runlog --check passed"
+    audio_mod.evaluate(title_audio, run_dir, res)
     return res
 
 

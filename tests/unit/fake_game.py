@@ -15,12 +15,20 @@ exe and this file as the "ROM". The script follows the replay contract:
 middle segment), `noreplay` (prints nothing about replay and exits 0),
 `touch-save` (appends a byte to the file named by `FAKE_TOUCH`). `FAKE_DL=1`
 prints one display-list match and one differ line.
+
+With `OGRE_AUDIO_CAPTURE` set it writes a capture the way
+app/src/audio_capture.cpp does: one second of a 440 Hz tone in scene `04`.
+`FAKE_AUDIO=none` writes no capture, `clip` adds a clipping run, `silent`
+writes silence.
 """
 
 from __future__ import annotations
 
+import array
+import math
 import os
 import shutil
+import struct
 import sys
 import time
 from pathlib import Path
@@ -30,11 +38,33 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "tools"))
 from ogretest import recording, replay_model  # noqa: E402
 
 
+def write_capture(path: str, kind: str) -> None:
+    rate, buf = 32000, 552
+    samples = array.array("h")
+    for n in range(rate):
+        v = 0 if kind == "silent" else int(8000 * math.sin(2 * math.pi * 440 * n / rate))
+        if kind == "clip" and 1000 <= n < 1010:
+            v = 32767
+        samples.extend((v, v // 2))
+    data = samples.tobytes()
+    with open(path, "wb") as fh:
+        fh.write(b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt "
+                 + struct.pack("<IHHIIHH", 16, 1, 2, rate, rate * 4, 4, 16)
+                 + b"data" + struct.pack("<I", len(data)) + data)
+    with open(path + ".idx", "w", encoding="utf-8") as fh:
+        fh.write(f"# ogre audio capture v1: frame_offset frames t_ms scene\nrate {rate}\n")
+        for i, off in enumerate(range(0, rate, buf)):
+            fh.write(f"{off} {min(buf, rate - off)} {i * buf * 1000 // rate} 04\n")
+
+
 def main() -> int:
     out = sys.stdout
     if os.environ.get("OGRE_NO_AUDIO") != "1":
         print("[fake] OGRE_NO_AUDIO is not 1", flush=True)
         return 9
+    capture = os.environ.get("OGRE_AUDIO_CAPTURE")
+    if capture and os.environ.get("FAKE_AUDIO", "") != "none":
+        write_capture(capture, os.environ.get("FAKE_AUDIO", ""))
     mode = os.environ.get("FAKE_MODE", "")
     print("[boot] fake game", flush=True)
     if mode == "noreplay":

@@ -18,6 +18,8 @@ One manifest names one replay test:
     promoted_commit = "1f85c81"
     expect = ""         # for an xfail test: the mismatch seen at promote time
     dl = "strict"       # optional: a display-list difference fails the replay
+    audio = "check"     # optional: check (default), report or off; see audio.py
+    audio_sound = ["04"]  # optional audio expectations, see tools/ogretest/audio.py
 
 Paths are relative to the repository root. `save` may instead be
 `save_name = "suspend-mission1.sav"`, which is looked up in `OGRE_TEST_SAVES`,
@@ -33,6 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import audio as audio_mod
 from . import paths
 
 SETS = ("smoke", "nightly", "all")
@@ -61,7 +64,21 @@ class Manifest:
     promoted_commit: str = ""
     expect: str = ""
     dl: str = ""                 # "strict": a display-list difference fails the replay
+    audio: str = "check"         # check / report / off (tools/ogretest/audio.py)
+    audio_sound: list[str] = field(default_factory=list)
+    audio_silence: list[str] = field(default_factory=list)
+    audio_device_model: bool = False
+    audio_rate_tolerance: float = 0.0
+    audio_max_gap_ms: int = 0
+    audio_max_clicks: int = 0
     path: Path | None = None
+
+    def audio_spec(self) -> audio_mod.AudioSpec:
+        return audio_mod.AudioSpec(mode=self.audio, sound=list(self.audio_sound),
+                                   silence=list(self.audio_silence),
+                                   device_model=self.audio_device_model,
+                                   rate_tolerance=float(self.audio_rate_tolerance),
+                                   max_gap_ms=self.audio_max_gap_ms, max_clicks=self.audio_max_clicks)
 
     def recording_path(self) -> Path:
         return paths.ROOT / self.recording
@@ -80,7 +97,14 @@ class Manifest:
 
 
 ORDER = ("name", "recording", "save", "save_name", "sets", "xfail", "renderer", "wait_polls",
-         "hang_s", "timeout_s", "dl", "note", "source", "until", "promoted_utc", "promoted_commit", "expect")
+         "hang_s", "timeout_s", "dl", "audio", "audio_sound", "audio_silence", "audio_device_model",
+         "audio_rate_tolerance", "audio_max_gap_ms", "audio_max_clicks",
+         "note", "source", "until", "promoted_utc", "promoted_commit", "expect")
+
+# Written by dumps() only when they differ from these defaults.
+OPTIONAL_DEFAULTS = {"save": "", "save_name": "", "dl": "", "audio": "check", "audio_sound": [],
+                     "audio_silence": [], "audio_device_model": False, "audio_rate_tolerance": 0.0,
+                     "audio_max_gap_ms": 0, "audio_max_clicks": 0}
 
 
 def _toml_value(v: Any) -> str:
@@ -101,7 +125,7 @@ def dumps(m: Manifest) -> str:
     lines = [f"# ogretest manifest: replay test `{m.name}` (tools/ogretest.py replay {m.name})"]
     for key in ORDER:
         v = getattr(m, key)
-        if key in ("save", "save_name", "dl") and not v:
+        if key in OPTIONAL_DEFAULTS and v == OPTIONAL_DEFAULTS[key]:
             continue
         lines.append(f"{key} = {_toml_value(v)}")
     return "\n".join(lines) + "\n"
@@ -132,6 +156,23 @@ def loads(text: str, path: Path | None = None) -> Manifest:
         raise ManifestError(f"{where}: renderer must be \"null\" or \"rt64\"")
     if m.dl not in ("", "strict"):
         raise ManifestError(f"{where}: dl must be \"strict\" or absent")
+    if m.audio not in audio_mod.MODES:
+        raise ManifestError(f"{where}: audio must be one of {', '.join(audio_mod.MODES)}")
+    for key in ("audio_sound", "audio_silence"):
+        v = getattr(m, key)
+        if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+            raise ManifestError(f"{where}: '{key}' must be a list of scene ids as strings")
+    if not isinstance(m.audio_device_model, bool):
+        raise ManifestError(f"{where}: audio_device_model must be true or false")
+    if not isinstance(m.audio_rate_tolerance, (int, float)) or m.audio_rate_tolerance < 0:
+        raise ManifestError(f"{where}: audio_rate_tolerance must be a number >= 0")
+    if m.audio_rate_tolerance > 0 and not m.audio_device_model:
+        raise ManifestError(f"{where}: audio_rate_tolerance needs audio_device_model = true "
+                            "(a deviceless run produces about 3.5% more audio than real time)")
+    for key in ("audio_max_gap_ms", "audio_max_clicks"):
+        v = getattr(m, key)
+        if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+            raise ManifestError(f"{where}: '{key}' must be an integer >= 0")
     return m
 
 
