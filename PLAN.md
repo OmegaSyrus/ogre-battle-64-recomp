@@ -1148,6 +1148,14 @@ The game runs end to end. A build boots the publisher stills, the title, the New
 Game opening, the map, missions and battles, the tutorial, the shop, the
 Organize Screen, the credits, the ending and the attract loop.
 
+- **Sub-pixel gaps between triangles fixed on D3D12 (session 232).** The boot Quest
+  logo drew 1 px white seams on the red and yellow Q and the Load Game book drew
+  dark 1 px dashes on its right page. Both are gaps between neighbouring triangles
+  that the RDP's coverage rule fills and GPU centre sampling does not; parallel-RDP
+  at 1x draws neither. RT64 now rasterizes 3D triangles conservatively and keeps a
+  pixel when its centre or one of 8 sample points is inside the triangle
+  (`OGRE_CONSERVATIVE_RASTER`, `docs/rt64-findings.md` §2.7,
+  [HANDOFF-2026-12-13-session232.md](docs/HANDOFF-2026-12-13-session232.md)).
 - **Item Randomizer save-load SIGBUS fixed and open-work backlog documented (session 220).**
   `context_from_regenerated_list` (`tools/N64ModernRuntime/librecomp/src/mods.cpp`)
   translated every code-section relocation's `target_section` from its ELF
