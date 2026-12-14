@@ -49,6 +49,16 @@ No active deterministic crashes remain. `PLAN.md` item 16 (Item Randomizer save-
 - **Evidence:** [HANDOFF-2026-10-01-session116.md](HANDOFF-2026-10-01-session116.md).
 - **Session 228:** one of six GPU runs on Windows logged 17 `[renderer]   processDisplayLists N us` lines above 100 ms (worst 510 ms) in scenes `0x03` and `0x06` (mission, Organize Screen); a repeat of the same route logged none. `tools/runlog.py --check` does not flag these lines.
 
+### Stereo channels are probably reversed in native and browser playback (session 229)
+- **State:** The AI reads 32-bit words with the left sample in the upper halfword. RDRAM holds words in host order, so the first `int16` of each pair in host memory is the right sample. Both `queue_audio_samples` functions swap each pair before playback. The game's output is stereo: left and right differ in 95% of the title's frames (`OGRE_AUDIO_CAPTURE`). Zelda64Recomp, on the same runtime, swaps each pair in its `queue_samples` ("to correct for the address xor caused by endianness handling").
+- **Next step:** The developer confirms the swap by ear in a play test. `OGRE_AUDIO_SWAP=0` restores the old order. The capture already writes left first.
+- **Evidence:** `docs/HANDOFF-2026-12-12-session229.md`.
+
+### The task-thread audio path makes waveform discontinuities (session 229)
+- **State:** With the audio task on the SP task thread, replays of `title-to-load-game`, `title-load-game-loop` and `load-game-to-map-cursor` at `OGRE_SPEED=4` captured 2-4 buffer-boundary discontinuities each (`tools/audiocheck.py`: a step above 4000 and 8 times the median step of the surrounding frames, with the same RMS on both sides). In an A/B on one build with the inline runtime, 9 inline replays had 0 discontinuities, and 9 replays with `OGRE_AUDIO_INLINE=0` had 104, in 7 of the 9 runs. This is the early-wake race behind Open work 27 on the harness branch, heard as clicks. The native default is now the inline path.
+- **Next step:** `OGRE_AUDIO_INLINE=0` restores the task thread for an A/B.
+- **Evidence:** `docs/HANDOFF-2026-12-12-session229.md`.
+
 ### Native `RESTART GAME` verification in RT64/Metal (`PLAN.md` item 25)
 - **State:** Verified on macOS RT64/Metal (`build-app`, `OGRE_OVERLAY_AT_MS=10000 OGRE_OVERLAY_TAB=main OGRE_OVERLAY_KEYS="down,return"`): generation 1 tore down RT64/Metal/SDL cleanly (`rc=0`), spawned generation 2 via `posix_spawn`, and generation 2 re-initialized RT64/Metal and rendered scene `0x04` display lists with no crash log.
 - **Next step:** Verify the relaunch path on Windows (`_wspawnv`).

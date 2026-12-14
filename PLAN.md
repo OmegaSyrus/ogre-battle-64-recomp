@@ -1167,6 +1167,15 @@ Organize Screen, the credits, the ending and the attract loop.
   before playback: the first host `int16` of each pair is the right sample.
   `OGRE_AUDIO_SWAP=0` restores the old order. Awaiting the developer's listening
   check. See `docs/HANDOFF-2026-12-12-session230.md`.
+- **Audio capture and checks (session 229).** `OGRE_AUDIO_CAPTURE=<path.wav>`
+  records the game's AI output (left first, before the gain) with a per-buffer
+  index, also under `OGRE_NO_AUDIO=1`; `OGRE_AUDIO_CAPTURE_DEVICE_MODEL=1` paces a
+  deviceless run like an output device. `tools/audiocheck.py` measures the
+  production rate, gaps, clipping, boundary clicks, silence and per-scene level,
+  and `--check` turns it into an assertion. First findings, in `docs/BACKLOG.md`
+  §3: stereo is probably reversed in both builds, and the task-thread audio path
+  makes waveform discontinuities that PR #3 removes. See
+  `docs/HANDOFF-2026-12-12-session229.md`.
 - **The native build runs the audio task on the submitting thread (session
   227).** `submit_rsp_task` runs `M_AUDTASK` on the game thread that submits it
   in the native build too, as the browser build has since session 205, and
