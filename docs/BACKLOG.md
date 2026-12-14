@@ -27,6 +27,13 @@ No active deterministic crashes remain. `PLAN.md` item 16 (Item Randomizer save-
 - **Next step:** Confirm on Windows/Vulkan/D3D12 (or with player testing) before removing the `OGRE_DISPLAY_EXPERIMENTS=1` gate.
 - **Evidence:** [HANDOFF-2026-10-01-session121.md](HANDOFF-2026-10-01-session121.md).
 
+### Load Game book: dark 1 px dashes on the right page (session 228)
+- **State:** Scene `0x12` shows scattered dark 1 px vertical and horizontal dashes on the right page, around the GAME DATA frames and through the slot text, on `build-dist` (RT64, D3D12). Seen in every Load Game capture with either test save, and in the committed proof `docs/proofs/native-load-game-prologue.png`. The left page has none.
+- **Measured (session 230):** the dashes do not depend on resolution or on RT64's 2D-rectangle upscaling. Load Game from `world-map-sombra1.sav` on `build-dist`, the last present of a 26 s run, thin dark pixels counted on the right page: 711 at RESOLUTION native (RT64 `Original`, 1x), 711 with `OGRE_UPSCALE_2D=scaled` and `all` (the four images byte-identical), and 726 at `OGRE_RESOLUTION=2x`. `upscale2D` affects only `G_TEXRECT`, so the page is not drawn by rectangles that mode changes, and GLideN64's `enableTexCoordBounds` (which acts only above native resolution) does not explain it.
+- **Developer (session 231):** the developer's play test reports "black pixel artifacts all over" the Load Game path. The real game does not show them, so they are a port defect.
+- **Next step:** Capture the same screen in an LLE reference (parallel-RDP) to confirm the clean picture, then read the right page's draws with the GBI from the ucode hash (AGENTS.md rule 8) and find which draw leaves the dark texels.
+- **Evidence:** local captures `loadgame.png` and `loadgame-crop.png` from a Windows bug-hunt run on 2026-12-12 (not committed), and the committed `docs/proofs/native-load-game-prologue.png`.
+
 ## 3. Release Hygiene, Diagnostics & Audio
 
 `PLAN.md` item 12 (shipped debug logging, trace hook overhead, and `0x800C49E8` audio shim) is closed across commit `1f85c81`, session 222 ([HANDOFF-2026-12-08-session222.md](HANDOFF-2026-12-08-session222.md)), and session 223 ([HANDOFF-2026-12-09-session223.md](HANDOFF-2026-12-09-session223.md)).
@@ -40,6 +47,7 @@ No active deterministic crashes remain. `PLAN.md` item 16 (Item Randomizer save-
 - **State:** Frame-counter-triggered hang dump (`OGRE_HANG_DUMP_MS`, default `5000` ms, `0` disables) is implemented in `app/src/main.cpp` and `app/src/renderer.cpp`/`null_renderer.cpp` at zero periodic cost (lock-free `ogre::display_list_count()` fast path, one-shot `ultramodern::debug_dump_queue_snapshot` on stall), verified on `build-app` and `build-null`.
 - **Next step:** Measure `OGRE_DL_TRACE=1` on Windows with `OGRE_SNAP` unset vs `OGRE_SNAP=1`.
 - **Evidence:** [HANDOFF-2026-10-01-session116.md](HANDOFF-2026-10-01-session116.md).
+- **Session 228:** one of six GPU runs on Windows logged 17 `[renderer]   processDisplayLists N us` lines above 100 ms (worst 510 ms) in scenes `0x03` and `0x06` (mission, Organize Screen); a repeat of the same route logged none. `tools/runlog.py --check` does not flag these lines.
 
 ### Native `RESTART GAME` verification in RT64/Metal (`PLAN.md` item 25)
 - **State:** Verified on macOS RT64/Metal (`build-app`, `OGRE_OVERLAY_AT_MS=10000 OGRE_OVERLAY_TAB=main OGRE_OVERLAY_KEYS="down,return"`): generation 1 tore down RT64/Metal/SDL cleanly (`rc=0`), spawned generation 2 via `posix_spawn`, and generation 2 re-initialized RT64/Metal and rendered scene `0x04` display lists with no crash log.
