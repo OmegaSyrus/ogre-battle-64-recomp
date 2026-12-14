@@ -1156,6 +1156,10 @@ Organize Screen, the credits, the ending and the attract loop.
   pixel when its centre or one of 8 sample points is inside the triangle
   (`OGRE_CONSERVATIVE_RASTER`, `docs/rt64-findings.md` §2.7,
   [HANDOFF-2026-12-13-session232.md](docs/HANDOFF-2026-12-13-session232.md)).
+- **Stereo channel order (session 230).** Both builds swap each AI sample pair
+  before playback: the first host `int16` of each pair is the right sample.
+  `OGRE_AUDIO_SWAP=0` restores the old order. Awaiting the developer's listening
+  check. See `docs/HANDOFF-2026-12-12-session230.md`.
 - **The native build runs the audio task on the submitting thread (session
   227).** `submit_rsp_task` runs `M_AUDTASK` on the game thread that submits it
   in the native build too, as the browser build has since session 205, and
