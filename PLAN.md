@@ -1148,6 +1148,14 @@ The game runs end to end. A build boots the publisher stills, the title, the New
 Game opening, the map, missions and battles, the tutorial, the shop, the
 Organize Screen, the credits, the ending and the attract loop.
 
+- **RDP coverage rule corrected and applied in the ubershader (session 233).** The
+  rule now applies only to draws with `AA_EN` (angrylion's blender uses one sample
+  without it, which centre sampling already matches), uses the RDP's 0 to 3/4 sample
+  checkerboard, pushes gap-filling pixels back by one pixel's depth change instead of
+  a fixed amount (which left dark dots on the Quest logo's bevels), and is in the
+  ubershader that draws a call before its shader compiles (the one-frame seams the
+  developer saw). `OGRE_UBERSHADERS_ONLY=1` tests that path (`docs/rt64-findings.md`
+  §2.7, [HANDOFF-2026-12-13-session233.md](docs/HANDOFF-2026-12-13-session233.md)).
 - **Sub-pixel gaps between triangles fixed on D3D12 (session 232).** The boot Quest
   logo drew 1 px white seams on the red and yellow Q and the Load Game book drew
   dark 1 px dashes on its right page. Both are gaps between neighbouring triangles
