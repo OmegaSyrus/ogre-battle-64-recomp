@@ -420,6 +420,38 @@ static bool std_handle_is_redirected(DWORD std_handle) {
 #endif
 
 #if defined(_WIN32)
+// Windows 11 stops honouring a process's timer-resolution request while its
+// window is minimised or fully covered. SDL asks for 1 ms at init
+// (SDL_HINT_TIMER_RESOLUTION), and the runtime waits for each VI with
+// Sleep(ms) (`ultramodern::sleep_until`, timer.cpp). At the default 15.6 ms
+// tick the VI wait overshoots, the VI thread skips retraces, the game builds
+// fewer audio buffers, and the output queue runs dry: the pops heard when the
+// game window loses the screen. Session 231 measured a minimised window at 45
+// audio buffers/s and production 0.78, against 58/s and 1.00 visible.
+// PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION in the control mask with the
+// state bit clear opts the process out, so the 1 ms request always holds.
+// OGRE_TIMER_THROTTLE=1 keeps the Windows default, for an A/B.
+#ifndef PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
+#define PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION 0x4
+#endif
+static void keep_timer_resolution_when_hidden() {
+    const char* keep_default = getenv("OGRE_TIMER_THROTTLE");
+    if (keep_default != nullptr && keep_default[0] != '\0' && strcmp(keep_default, "0") != 0) {
+        fprintf(stderr, "[timer] OGRE_TIMER_THROTTLE: Windows may lower the timer resolution while the window is hidden\n");
+        return;
+    }
+    PROCESS_POWER_THROTTLING_STATE state{};
+    state.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    state.ControlMask = PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+    state.StateMask = 0;
+    if (SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state))) {
+        fprintf(stderr, "[timer] the 1 ms timer resolution holds while the window is minimised or covered\n");
+    } else {
+        // Windows 10 has no such throttling and rejects the flag; nothing is lost.
+        fprintf(stderr, "[timer] timer-resolution throttling opt-out not available (error %lu)\n", GetLastError());
+    }
+}
+
 static bool std_handle_is_missing(DWORD std_handle) {
     const HANDLE h = GetStdHandle(std_handle);
     if (h == nullptr || h == INVALID_HANDLE_VALUE) {
@@ -451,11 +483,23 @@ int main(int argc, char** argv) {
     // This is the Windows equivalent of running from a terminal, and the quickest
     // way to see where a boot stops (Zelda64Recomp's Windows build has the same
     // `--show-console` switch). It never runs unless the variable is set.
+    //
+    // Both branches keep a standard handle that the parent already redirected to
+    // a file or a pipe (`ogrebattle64.exe ... > run.log 2>&1`, `| tee`). Reopening
+    // such a stream on CONOUT$ sent the whole log to the terminal and left the
+    // redirect target empty. Only a stream with no handle, or one on a character
+    // device (a console), is moved to the console.
+    const bool stdout_redirected = std_handle_is_redirected(STD_OUTPUT_HANDLE);
+    const bool stderr_redirected = std_handle_is_redirected(STD_ERROR_HANDLE);
     if (getenv("OGRE_CONSOLE") != nullptr && GetConsoleWindow() == nullptr && AllocConsole()) {
         FILE* console = nullptr;
         freopen_s(&console, "CONIN$", "r", stdin);
-        freopen_s(&console, "CONOUT$", "w", stdout);
-        freopen_s(&console, "CONOUT$", "w", stderr);
+        if (!stdout_redirected) {
+            freopen_s(&console, "CONOUT$", "w", stdout);
+        }
+        if (!stderr_redirected) {
+            freopen_s(&console, "CONOUT$", "w", stderr);
+        }
         SetConsoleOutputCP(CP_UTF8);
         disable_console_quick_edit();
     }
@@ -465,12 +509,12 @@ int main(int argc, char** argv) {
     // Explorer has none, so it fails and is ignored). This runs before
     // crash_log::install so the capture forwards to the console like any other
     // terminal.
-    else if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+    else if (!(stdout_redirected && stderr_redirected) && AttachConsole(ATTACH_PARENT_PROCESS)) {
         FILE* console = nullptr;
-        if (!std_handle_is_redirected(STD_OUTPUT_HANDLE)) {
+        if (!stdout_redirected) {
             freopen_s(&console, "CONOUT$", "w", stdout);
         }
-        if (!std_handle_is_redirected(STD_ERROR_HANDLE)) {
+        if (!stderr_redirected) {
             freopen_s(&console, "CONOUT$", "w", stderr);
         }
         disable_console_quick_edit();
@@ -501,6 +545,9 @@ int main(int argc, char** argv) {
     // destination as a texture on the first present (session 107). See the block
     // comment in sdl_platform.cpp.
     ogre::console::init_capture_env();
+#if defined(_WIN32)
+    keep_timer_resolution_when_hidden();
+#endif
 
     // OGRE_SMOKE=1: prove that the packaged binary loads and reaches main, then
     // exit 0. `tools/smoke-dist.sh` runs this on the machine that built the

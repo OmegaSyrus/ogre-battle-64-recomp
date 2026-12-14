@@ -1,9 +1,12 @@
+#include "audio_output.hpp"
 #include "ram_key.hpp"
+#include "audio_capture.hpp"
 #include "sdl_platform.hpp"
 #include "synth_frame.hpp"
 #include "bank_overlays.hpp"
 #include "crash_log.hpp"
 #include "input_map.hpp"
+#include "input_repeat.hpp"
 #include "map_cursor.hpp"
 #include "mission_cursor.hpp"
 #include "overlay.hpp"
@@ -425,6 +428,176 @@ void configure_automation(Platform& platform) {
     }
 }
 
+#if defined(_WIN32)
+// Windows foregrounds a new window when the creating process already owns the
+// foreground. A launch from another program leaves the window under whatever
+// is covering that monitor. A borderless fullscreen program then takes the
+// screen back, and the player sees the window open and vanish.
+//
+// While one other visible window covers this monitor, the game window keeps
+// WS_EX_TOPMOST. The style is removed when that window is gone. An ordinary
+// desktop never sets it. Click-through and no-activate overlays (Discord,
+// the NVIDIA overlay) and the desktop shell are ignored: they cover the
+// monitor while the player is looking at the desktop.
+
+constexpr int kMonitorCoverSlackPx = 8;
+constexpr uint64_t kCoverCheckIntervalMs = 500;
+constexpr DWORD kDwmwaCloaked = 14;
+
+struct CoverScan {
+    HWND self;
+    RECT monitor;
+    bool covered;
+    char class_name[64];
+};
+
+static bool window_is_cloaked(HWND hwnd) {
+    using DwmGetWindowAttributeFn = HRESULT (WINAPI*)(HWND, DWORD, PVOID, DWORD);
+    static const DwmGetWindowAttributeFn query = []() -> DwmGetWindowAttributeFn {
+        const HMODULE module = LoadLibraryW(L"dwmapi.dll");
+        if (module == nullptr) {
+            return nullptr;
+        }
+        return reinterpret_cast<DwmGetWindowAttributeFn>(GetProcAddress(module, "DwmGetWindowAttribute"));
+    }();
+    if (query == nullptr) {
+        return false;
+    }
+    DWORD cloaked = 0;
+    if (FAILED(query(hwnd, kDwmwaCloaked, &cloaked, sizeof(cloaked)))) {
+        return false;
+    }
+    return cloaked != 0;
+}
+
+static bool is_shell_or_overlay(HWND hwnd) {
+    if (hwnd == GetDesktopWindow() || hwnd == GetShellWindow()) {
+        return true;
+    }
+    const LONG_PTR ex = GetWindowLongPtr(hwnd, GWL_EXSTYLE);
+    // Click-through (Discord) and no-activate (the NVIDIA overlay) windows
+    // cover the monitor and draw nothing the player is using.
+    if ((ex & (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)) != 0) {
+        return true;
+    }
+    char name[64];
+    const int length = GetClassNameA(hwnd, name, static_cast<int>(sizeof(name)));
+    if (length <= 0) {
+        return false;
+    }
+    return std::strcmp(name, "Progman") == 0 || std::strcmp(name, "WorkerW") == 0 ||
+           std::strcmp(name, "Shell_TrayWnd") == 0 || std::strcmp(name, "Shell_SecondaryTrayWnd") == 0;
+}
+
+static BOOL CALLBACK find_covering_window(HWND hwnd, LPARAM param) {
+    auto* scan = reinterpret_cast<CoverScan*>(param);
+    if (hwnd == scan->self || !IsWindowVisible(hwnd) || IsIconic(hwnd) || window_is_cloaked(hwnd) ||
+        is_shell_or_overlay(hwnd)) {
+        return TRUE;
+    }
+    DWORD owner_pid = 0;
+    GetWindowThreadProcessId(hwnd, &owner_pid);
+    if (owner_pid == GetCurrentProcessId()) {
+        return TRUE;
+    }
+    RECT rect{};
+    if (!GetWindowRect(hwnd, &rect)) {
+        return TRUE;
+    }
+    const RECT& monitor = scan->monitor;
+    const int slack = kMonitorCoverSlackPx;
+    const bool covers = rect.left <= monitor.left + slack && rect.top <= monitor.top + slack &&
+                        rect.right >= monitor.right - slack && rect.bottom >= monitor.bottom - slack;
+    if (!covers) {
+        return TRUE;
+    }
+    scan->covered = true;
+    scan->class_name[0] = '\0';
+    GetClassNameA(hwnd, scan->class_name, static_cast<int>(sizeof(scan->class_name)));
+    return FALSE;
+}
+
+static bool monitor_is_covered(HWND hwnd, char* class_name, size_t class_name_len) {
+    if (class_name != nullptr && class_name_len > 0) {
+        class_name[0] = '\0';
+    }
+    const HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    if (monitor == nullptr || !GetMonitorInfo(monitor, &info)) {
+        return false;
+    }
+    CoverScan scan{};
+    scan.self = hwnd;
+    scan.monitor = info.rcMonitor;
+    EnumWindows(find_covering_window, reinterpret_cast<LPARAM>(&scan));
+    if (scan.covered && class_name != nullptr && class_name_len > 0) {
+        std::snprintf(class_name, class_name_len, "%s", scan.class_name);
+    }
+    return scan.covered;
+}
+
+static HWND game_hwnd(SDL_Window* window) {
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    if (!SDL_GetWindowWMInfo(window, &info)) {
+        fprintf(stderr, "[SDL] SDL_GetWindowWMInfo failed during raise: %s\n", SDL_GetError());
+        return nullptr;
+    }
+    return info.info.win.window;
+}
+
+// `activate` is the startup pass, which takes the foreground once. Later
+// passes only change WS_EX_TOPMOST, with SWP_NOACTIVATE, so the half-second
+// check does not pull focus back.
+static void place_game_window(SDL_Window* window, bool activate) {
+    const HWND hwnd = game_hwnd(window);
+    if (hwnd == nullptr || IsIconic(hwnd)) {
+        return;
+    }
+    char cover_class[64];
+    const bool covered = monitor_is_covered(hwnd, cover_class, sizeof(cover_class));
+    const bool topmost = (GetWindowLongPtr(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    if (covered != topmost) {
+        UINT flags = SWP_NOMOVE | SWP_NOSIZE;
+        if (activate) {
+            flags |= SWP_SHOWWINDOW;
+        } else {
+            flags |= SWP_NOACTIVATE;
+        }
+        SetWindowPos(hwnd, covered ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+        if (covered) {
+            fprintf(stderr, "[SDL] a fullscreen window (%s) covers this display; keeping the game above it\n",
+                    cover_class[0] != '\0' ? cover_class : "unknown");
+        } else {
+            fprintf(stderr, "[SDL] the display is clear; the game window is a normal window\n");
+        }
+    }
+    if (!activate) {
+        return;
+    }
+    const HWND foreground = GetForegroundWindow();
+    const DWORD foreground_thread = GetWindowThreadProcessId(foreground, nullptr);
+    const DWORD our_thread = GetCurrentThreadId();
+    const BOOL attached = foreground_thread != 0 && foreground_thread != our_thread &&
+                          AttachThreadInput(our_thread, foreground_thread, TRUE);
+    SetForegroundWindow(hwnd);
+    if (attached) {
+        AttachThreadInput(our_thread, foreground_thread, FALSE);
+    }
+}
+
+static void maintain_game_window(SDL_Window* window) {
+    static uint64_t last_check_ms = 0;
+    const uint64_t now = SDL_GetTicks64();
+    if (last_check_ms != 0 && now - last_check_ms < kCoverCheckIntervalMs) {
+        return;
+    }
+    last_check_ms = now;
+    place_game_window(window, false);
+}
+#endif
+
 ultramodern::renderer::WindowHandle create_window(Platform& platform, const char* title) {
     uint32_t flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
 #if defined(__APPLE__)
@@ -463,6 +636,9 @@ ultramodern::renderer::WindowHandle create_window(Platform& platform, const char
     // this the 4:3 picture keeps a few pixels of pillarbox at the default
     // setting.
     widescreen_fit_window(window);
+#if defined(_WIN32)
+    place_game_window(window, true);
+#endif
 
 #if defined(__APPLE__)
     // RT64's Metal path needs two native handles, and neither of them is the
@@ -588,6 +764,14 @@ void PadList::close_all() {
     }
 }
 
+// The output stage the device callback drains (audio_output.hpp). The game's
+// audio thread pushes into it from queue_audio_samples.
+static ogre::audio_out::Stream g_audio_stream;
+
+static void audio_device_callback(void*, Uint8* stream, int len) {
+    g_audio_stream.pull(reinterpret_cast<int16_t*>(stream), static_cast<size_t>(len) / (2 * sizeof(int16_t)));
+}
+
 void open_audio(Platform& platform, uint32_t frequency) {
     if (platform.audio_device != 0) {
         SDL_CloseAudioDevice(platform.audio_device);
@@ -604,17 +788,27 @@ void open_audio(Platform& platform, uint32_t frequency) {
         fprintf(stderr, "[SDL] OGRE_NO_AUDIO: no output device opened\n");
         return;
     }
+    // The device pulls from the port's output stage (audio_output.hpp) instead
+    // of SDL's queue, so a shortfall fades out and back in instead of cutting to
+    // silence, and the queue is kept deeper than the runtime's 52 ms cushion.
+    const ogre::audio_out::Config config = ogre::audio_out::config_from_env();
+    g_audio_stream.reset(frequency, config);
     SDL_AudioSpec want{};
     want.freq = static_cast<int>(frequency);
     want.format = AUDIO_S16SYS;
     want.channels = 2;
     want.samples = 512;
+    want.callback = audio_device_callback;
+    want.userdata = nullptr;
     platform.audio_device = SDL_OpenAudioDevice(nullptr, 0, &want, nullptr, 0);
     platform.audio_frequency = frequency;
     if (platform.audio_device == 0) {
         fprintf(stderr, "[SDL] Failed to open audio device: %s\n", SDL_GetError());
         return;
     }
+    fprintf(stderr, "[audio] output stage: target %u ms, rate control up to %.0f%% below %.0f%% of it, %s\n",
+            config.target_ms, config.max_slowdown * 100.0, config.slow_below * 100.0,
+            config.fade_frames != 0 ? "gaps fade out and in" : "OGRE_AUDIO_SMOOTH=0: gaps are silence");
     SDL_PauseAudioDevice(platform.audio_device, 0);
 }
 
@@ -776,6 +970,16 @@ void pump_sdl_events(Platform& platform, bool* quit) {
     // OGRE_RAM_KEY_ADDR to a file, so a bug can be investigated offline with no
     // copying out of a terminal (see app/src/ram_key.hpp).
     ram_key_tick(ultramodern_get_rdram_base());
+
+#if defined(_WIN32)
+    // The renderer builds its swapchain after the window exists, and a
+    // fullscreen program can cover the display again in that gap. Recheck
+    // every half second for the whole run: a fullscreen program that opens
+    // later is covered, and one that closes lets the game be a normal window.
+    if (platform.window != nullptr) {
+        maintain_game_window(platform.window);
+    }
+#endif
 
     // OGRE_WINDOW_CLOSE_AT_MS=<n>: push one SDL_WINDOWEVENT_CLOSE for the game
     // window `n` ms after the platform was configured. Development aid for the
@@ -1624,7 +1828,7 @@ void console_exec(const std::string& line_in) {
         const float sy = (ntok > 4) ? (float)atof(tok[4].c_str()) : 0.0f;
         if (!ok || ntok < 2) {
             printf("[console] press <buttons> [polls] [stickx] [sticky]: buttons are `+`-joined names"
-                   " (start,a,b,up,down,left,right,cu,cd,cl,cr,zl,zr,l,r,none);"
+                   " (start,a,b,z,l,r,up,down,left,right,cu,cd,cl,cr,none);"
                    " `press none 60 -1 0` is a full-left analog stick for 60 polls\n");
         } else {
             console_press(mask, polls, sx, sy);
@@ -1639,7 +1843,14 @@ void console_exec(const std::string& line_in) {
         if (!range_check(addr, count * 4)) {
             printf("[console] out of RDRAM: 0x%08X\n", addr);
         } else if (cmd == "rb") {
-            std::string s = fmt_bytes(rdram + ((addr & 0x1FFFFFFFu) ^ 3u), count);
+            // Logical bytes are XOR-3 inside each word, so each byte is read on
+            // its own. A contiguous run from `addr ^ 3` is right only for one
+            // byte (session 226: `rb 80196A78 12` printed "BinK s" for "Blue K").
+            uint8_t logical[256 * 4];
+            for (uint32_t i = 0; i < count; i++) {
+                logical[i] = console_byte(rdram, addr + i);
+            }
+            std::string s = fmt_bytes(logical, count);
             printf("[console] bytes 0x%08X: %s\n", addr, s.c_str());
         } else {
             for (uint32_t i = 0; i < count; i++) {
@@ -2100,8 +2311,10 @@ static bool get_input(int controller_num, uint16_t* buttons, float* x, float* y)
     float console_x = 0.0f, console_y = 0.0f;
     uint16_t console = 0;
 
+    uint16_t key_bits = 0;
     if (controller_num == 0) {
-        out_buttons |= keyboard_buttons();
+        key_bits = keyboard_buttons();
+        out_buttons |= key_bits;
         console = console_input_take(&console_x, &console_y);
         out_buttons |= console;
         // A left click on a screen the mouse drives arms the game's `A` for a
@@ -2130,8 +2343,10 @@ static bool get_input(int controller_num, uint16_t* buttons, float* x, float* y)
         controller = g_platform.controllers[controller_num];
     }
 
+    uint16_t pad_bits = 0;
     if (controller != nullptr) {
-        out_buttons |= gamecontroller_buttons(controller);
+        pad_bits = gamecontroller_buttons(controller);
+        out_buttons |= pad_bits;
         // Left stick maps to the N64 analog stick. SDL's Y axis is negative up
         // (`SDL_GameControllerGetAxis`: -32768 up/left, 32767 down/right) and
         // the N64 pad's `stick_y` is positive up, so the sign is flipped here.
@@ -2156,6 +2371,10 @@ static bool get_input(int controller_num, uint16_t* buttons, float* x, float* y)
         return false;
     }
 
+    if (controller_num == 0) {
+        ogre_input_trace_poll(pad_bits, key_bits,
+                              out_buttons & static_cast<uint16_t>(~(pad_bits | key_bits)));
+    }
     *buttons = out_buttons;
     return true;
 }
@@ -2214,8 +2433,26 @@ ultramodern::input::callbacks_t make_input_callbacks() {
 }
 
 
+// OGRE_AUDIO_SWAP=0 (also off/false/no) keeps the RDRAM pair order on output.
+static bool audio_swap_channels() {
+    static const bool swap = [] {
+        const char* v = getenv("OGRE_AUDIO_SWAP");
+        if (v == nullptr || v[0] == '\0') {
+            return true;
+        }
+        return !(strcmp(v, "0") == 0 || strcmp(v, "off") == 0 || strcmp(v, "false") == 0 ||
+                 strcmp(v, "no") == 0);
+    }();
+    return swap;
+}
+
 static void queue_audio_samples(int16_t* samples, size_t count) {
     extern Platform g_platform;
+    // OGRE_AUDIO_CAPTURE: the game's samples, before the device check (so a
+    // run with OGRE_NO_AUDIO=1 is captured too) and before the gain.
+    if (ogre::audio_capture::enabled() || ogre::audio_capture::device_model_enabled()) {
+        ogre::audio_capture::write(samples, count, g_platform.audio_frequency);
+    }
     if (g_platform.audio_device == 0 || samples == nullptr || count == 0) {
         return;
     }
@@ -2225,34 +2462,62 @@ static void queue_audio_samples(int16_t* samples, size_t count) {
     // (`ultramodern::audio_dma_busy()` reads `get_frames_remaining`), so a mute
     // that queued nothing would leave the AI idle and make the game overproduce.
     const int gain = audio_gain_percent();
-    if (gain >= 100) {
-        SDL_QueueAudio(g_platform.audio_device, samples,
-                       static_cast<Uint32>(count * sizeof(int16_t)));
-        return;
-    }
+    // Channel order: the AI reads 32-bit words with the left sample in the
+    // upper halfword. RDRAM holds those words in host order, so the first
+    // int16 of each pair in host memory is the right sample, and SDL wants
+    // left first. Swap each pair (Zelda64Recomp's queue_samples does the same
+    // on this runtime). OGRE_AUDIO_SWAP=0 plays the pairs unswapped, for a
+    // listening comparison.
+    const bool swap = audio_swap_channels();
     // Scale into a scratch buffer rather than in place: `samples` points into
     // the game's RDRAM, and the next AI buffer may already be live there.
-    static std::vector<int16_t> scaled;
-    scaled.resize(count);
-    for (size_t i = 0; i < count; i++) {
-        scaled[i] = static_cast<int16_t>(static_cast<int32_t>(samples[i]) * gain / 100);
+    static std::vector<int16_t> out;
+    const size_t frames = count / 2;
+    out.resize(frames * 2);
+    for (size_t i = 0; i < frames; i++) {
+        const int32_t first = samples[i * 2 + 0];
+        const int32_t second = samples[i * 2 + 1];
+        const int32_t left = swap ? second : first;
+        const int32_t right = swap ? first : second;
+        out[i * 2 + 0] = static_cast<int16_t>(gain >= 100 ? left : left * gain / 100);
+        out[i * 2 + 1] = static_cast<int16_t>(gain >= 100 ? right : right * gain / 100);
     }
-    SDL_QueueAudio(g_platform.audio_device, scaled.data(),
-                   static_cast<Uint32>(count * sizeof(int16_t)));
+    g_audio_stream.push(out.data(), frames);
+    // One line per 10 s of output in which the stage had to step in, so a play
+    // test's log says when and how much the game fell behind the device.
+    static uint64_t window_frames = 0;
+    window_frames += frames;
+    if (window_frames >= static_cast<uint64_t>(g_platform.audio_frequency) * 10) {
+        window_frames = 0;
+        const ogre::audio_out::Stats st = g_audio_stream.take_stats();
+        if (st.gaps != 0 || st.slowed_frames != 0) {
+            const double per_ms = g_platform.audio_frequency / 1000.0;
+            fprintf(stderr, "[audio] t=%lldms last 10 s: %llu gap(s), %.0f ms concealed, %.0f ms slowed\n",
+                    (long long)SDL_GetTicks64(), (unsigned long long)st.gaps, st.concealed_frames / per_ms,
+                    st.slowed_frames / per_ms);
+        }
+    }
 }
 
 static size_t get_audio_frames_remaining() {
     extern Platform g_platform;
     if (g_platform.audio_device == 0) {
+        // OGRE_AUDIO_CAPTURE_DEVICE_MODEL=1: the depth a device would report.
+        if (ogre::audio_capture::device_model_enabled()) {
+            return ogre::audio_capture::model_frames_remaining(g_platform.audio_frequency);
+        }
         return 0;
     }
-    return SDL_GetQueuedAudioSize(g_platform.audio_device) / sizeof(int16_t);
+    // The queue minus the stage's extra depth, so the runtime's 52 ms cushion
+    // keeps the stage's target queued (audio_output.hpp).
+    return g_audio_stream.reported_samples();
 }
 
 static void set_audio_frequency(uint32_t frequency) {
     extern Platform g_platform;
     if (frequency != g_platform.audio_frequency) {
         open_audio(g_platform, frequency);
+        ogre::audio_capture::note_frequency(frequency);
     }
 }
 
