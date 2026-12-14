@@ -379,6 +379,7 @@ else()
         src/mission_cursor.cpp
         src/input_repeat.cpp
         src/ram_key.cpp
+        src/audio_output.cpp
     )
 endif()
 

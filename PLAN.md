@@ -1156,6 +1156,13 @@ Organize Screen, the credits, the ending and the attract loop.
   pixel when its centre or one of 8 sample points is inside the triangle
   (`OGRE_CONSERVATIVE_RASTER`, `docs/rt64-findings.md` §2.7,
   [HANDOFF-2026-12-13-session232.md](docs/HANDOFF-2026-12-13-session232.md)).
+- **Audio output stage (session 231).** The native device pulls from
+  `app/src/audio_output.cpp`: 80 ms queued, up to 8 % slower playback when the
+  queue runs low, and fades instead of silence when it runs dry. Under CPU load the
+  device output had 105 clicks with SDL's queue and 0 with the stage. The
+  developer's listening check is the next play test (`OGRE_AUDIO_SMOOTH=0` for the
+  comparison). See `docs/HANDOFF-2026-12-12-session231.md`.
+
 - **Stereo channel order (session 230).** Both builds swap each AI sample pair
   before playback: the first host `int16` of each pair is the right sample.
   `OGRE_AUDIO_SWAP=0` restores the old order. Awaiting the developer's listening
