@@ -2237,6 +2237,172 @@ index eb944a4..4e50ede 100644
  
          static uint32_t getNativeSize(uint32_t width, uint32_t height, uint8_t siz);
      };
+diff --git a/src/render/rt64_raster_shader.cpp b/src/render/rt64_raster_shader.cpp
+index 721a01e..2481856 100644
+--- a/src/render/rt64_raster_shader.cpp
++++ b/src/render/rt64_raster_shader.cpp
+@@ -93,6 +93,7 @@ namespace RT64 {
+         this->desc = desc;
+         
+         const bool useMSAA = (multisampling.sampleCount > 1);
++        const int coverageMode = n64CoverageMode(desc, device->getCapabilities(), shaderFormat);
+         std::unique_ptr<RenderShader> vertexShader;
+         std::unique_ptr<RenderShader> pixelShader;
+ #ifdef __APPLE__
+@@ -178,7 +179,7 @@ namespace RT64 {
+         }
+         else {
+ #       if defined(_WIN32)
+-            RasterShaderText shaderText = generateShaderText(desc, useMSAA);
++            RasterShaderText shaderText = generateShaderText(desc, useMSAA, coverageMode == 2);
+ 
+             // Compile both shaders from text with the constants hard-coded in.
+             static const wchar_t *blobVSLibraryNames[] = { L"RasterVSEntry", L"RasterVSLibrary" };
+@@ -232,6 +233,7 @@ namespace RT64 {
+         creation.cvgAdd = (desc.otherMode.cvgDst() == CVG_DST_WRAP) || (desc.otherMode.cvgDst() == CVG_DST_SAVE);
+         creation.NoN = desc.flags.NoN;
+         creation.usesHDR = desc.flags.usesHDR;
++        creation.conservative = (coverageMode != 0);
+ #ifdef __APPLE__
+         creation.specConstants = specConstants;
+ #endif
+@@ -241,7 +243,50 @@ namespace RT64 {
+ 
+     RasterShader::~RasterShader() { }
+ 
+-    RasterShaderText RasterShader::generateShaderText(const ShaderDescription &desc, bool multisampling) {
++    // OB64: emulate the RDP's coverage rule for 3D triangles. The RDP writes a pixel when any of its
++    // sub-pixel sample points is inside the triangle; a GPU writes it only when the pixel centre is.
++    // Meshes whose neighbouring triangles leave a sub-pixel gap (the Load Game book's right page, the
++    // Quest logo's bevels) show the background through the gap on a GPU and not on hardware.
++    // Mode 2 (default where supported): conservative rasterization, then the pixel shader keeps a pixel
++    // when its centre or one of the 8 sample points of RT64's N64-aligned MSAA pattern is inside the
++    // triangle, and pushes the depth of a pixel whose centre is outside back by 1/4096, so it fills a
++    // gap and loses to any surface that covers the pixel centre. Mode 1: conservative rasterization
++    // only (a diagnostic; it thickens edges). Mode 0: off. OGRE_CONSERVATIVE_RASTER selects the mode.
++    // D3D12 only: the pixel shader is compiled from text there, and the device must support both
++    // conservative rasterization and SV_Barycentrics. Copy mode, rectangles, decals and blended draws
++    // keep centre sampling: a blended fringe would be blended twice along every shared edge.
++    int RasterShader::n64CoverageMode(const ShaderDescription &desc, const RenderDeviceCapabilities &capabilities, RenderShaderFormat shaderFormat) {
++        static const int requested = []() {
++            const char *env = getenv("OGRE_CONSERVATIVE_RASTER");
++            return (env != nullptr) && (env[0] != '\0') ? atoi(env) : 2;
++        }();
++
++        static bool logged = false;
++        if (!logged) {
++            logged = true;
++            fprintf(stderr, "[RT64] N64 coverage: mode %d requested, conservative rasterization %d, barycentrics %d, DXIL %d\n",
++                requested, capabilities.conservativeRasterization ? 1 : 0, capabilities.barycentrics ? 1 : 0, (shaderFormat == RenderShaderFormat::DXIL) ? 1 : 0);
++        }
++
++        if ((requested <= 0) || (shaderFormat != RenderShaderFormat::DXIL) || !capabilities.conservativeRasterization) {
++            return 0;
++        }
++
++        const int mode = (requested >= 2) ? 2 : 1;
++        if ((mode == 2) && !capabilities.barycentrics) {
++            return 0;
++        }
++
++        const bool copyMode = (desc.otherMode.cycleType() == G_CYC_COPY);
++        const bool cvgAdd = (desc.otherMode.cvgDst() == CVG_DST_WRAP) || (desc.otherMode.cvgDst() == CVG_DST_SAVE);
++        if (copyMode || desc.flags.rect || (desc.otherMode.zMode() == ZMODE_DEC) || cvgAdd || interop::Blender::usesAlphaBlend(desc.otherMode)) {
++            return 0;
++        }
++
++        return mode;
++    }
++
++    RasterShaderText RasterShader::generateShaderText(const ShaderDescription &desc, bool multisampling, bool n64Coverage) {
+         const std::string renderParamsCode = desc.toShader();
+ 
+         // Generate vertex shader.
+@@ -286,10 +331,21 @@ namespace RT64 {
+             pss << ", nointerpolation in float4 vertexFlatColor : COLOR1";
+         }
+ 
++        // OB64: see n64CoverageMode. The depth output is declared only where the pipeline tests or writes depth.
++        const bool n64CoverageDepth = n64Coverage && (desc.otherMode.zCmp() || desc.otherMode.zUpd());
++        if (n64Coverage) {
++            pss << ", in float3 n64Bary : SV_Barycentrics";
++        }
++
+         pss <<
+             ", out float4 pixelColor : SV_TARGET0"
+-            ", out float4 pixelAlpha : SV_TARGET1"
+-            ") {";
++            ", out float4 pixelAlpha : SV_TARGET1";
++
++        if (n64CoverageDepth) {
++            pss << ", out float n64Depth : SV_Depth";
++        }
++
++        pss << ") {";
+ 
+         if (desc.flags.smoothShade) {
+             pss << "float4 vertexFlatColor = vertexSmoothColor;";
+@@ -298,7 +354,29 @@ namespace RT64 {
+         pss <<
+             "   float4 resultColor;"
+             "   float4 resultAlpha;"
+-            "   if (!RasterPS(getRenderParams(), vertexPosition, vertexUV, vertexSmoothColor, vertexFlatColor, false, resultColor, resultAlpha)) discard;"
++            "   bool keepPixel = RasterPS(getRenderParams(), vertexPosition, vertexUV, vertexSmoothColor, vertexFlatColor, false, resultColor, resultAlpha);";
++
++        if (n64Coverage) {
++            // Sample offsets are RT64's 8x MSAA locations in 1/16 pixel (generateMultisamplingPattern).
++            pss <<
++                "   const float3 n64BaryDx = ddx(n64Bary);"
++                "   const float3 n64BaryDy = ddy(n64Bary);"
++                "   const float2 n64Samples[8] = { float2(4, 2), float2(3, 5), float2(6, 4), float2(2, 1), float2(1, 6), float2(0, 3), float2(5, 7), float2(7, 0) };"
++                "   bool n64Hit = false;"
++                "   [unroll] for (int n64I = 0; n64I < 8; n64I++) {"
++                "       const float3 n64B = n64Bary + n64BaryDx * (n64Samples[n64I].x / 16.0f) + n64BaryDy * (n64Samples[n64I].y / 16.0f);"
++                "       n64Hit = n64Hit || all(n64B >= 0.0f);"
++                "   }"
++                "   const bool n64CenterIn = all(n64Bary >= 0.0f);"
++                "   keepPixel = keepPixel && (n64CenterIn || n64Hit);";
++
++            if (n64CoverageDepth) {
++                pss << "   n64Depth = n64CenterIn ? vertexPosition.z : min(vertexPosition.z + (1.0f / 4096.0f), 0.99999994f);";
++            }
++        }
++
++        pss <<
++            "   if (!keepPixel) discard;"
+             "   pixelColor = resultColor;"
+             "   pixelAlpha = resultAlpha;"
+             "}";
+@@ -318,6 +396,7 @@ namespace RT64 {
+         pipelineDesc.depthWriteEnabled = c.zUpd;
+         pipelineDesc.depthTargetFormat = RenderFormat::D32_FLOAT;
+         pipelineDesc.multisampling = c.multisampling;
++        pipelineDesc.conservativeRasterEnabled = c.conservative;
+         pipelineDesc.inputSlots = RasterInputSlots;
+         pipelineDesc.inputSlotsCount = uint32_t(std::size(RasterInputSlots));
+         pipelineDesc.inputElements = RasterInputElements;
+diff --git a/src/render/rt64_raster_shader.h b/src/render/rt64_raster_shader.h
+index 3b991ff..efac3ee 100644
+--- a/src/render/rt64_raster_shader.h
++++ b/src/render/rt64_raster_shader.h
+@@ -51,6 +51,7 @@ namespace RT64 {
+         bool zUpd;
+         bool cvgAdd;
+         bool usesHDR;
++        bool conservative = false; // OB64: see RasterShader::n64CoverageMode.
+         std::vector<RenderSpecConstant> specConstants;
+         RenderMultisampling multisampling;
+     };
+@@ -69,7 +70,8 @@ namespace RT64 {
+             const ShaderCompiler *shaderCompiler, const OptimizerCacheSPIRV *optimizerCacheSPIRV);
+ 
+         ~RasterShader();
+-        static RasterShaderText generateShaderText(const ShaderDescription &desc, bool multisampling);
++        static RasterShaderText generateShaderText(const ShaderDescription &desc, bool multisampling, bool n64Coverage = false);
++        static int n64CoverageMode(const ShaderDescription &desc, const RenderDeviceCapabilities &capabilities, RenderShaderFormat shaderFormat);
+         static std::unique_ptr<RenderPipeline> createPipeline(const PipelineCreation &c);
+         static RenderMultisampling generateMultisamplingPattern(uint32_t sampleCount, bool sampleLocationsSupported);
+     };
 diff --git a/src/render/rt64_vi_renderer.cpp b/src/render/rt64_vi_renderer.cpp
 index b4ff4e9..44480eb 100644
 --- a/src/render/rt64_vi_renderer.cpp
