@@ -6,7 +6,6 @@
 #include "bank_overlays.hpp"
 #include "crash_log.hpp"
 #include "input_map.hpp"
-#include "input_repeat.hpp"
 #include "map_cursor.hpp"
 #include "mission_cursor.hpp"
 #include "overlay.hpp"
@@ -428,176 +427,6 @@ void configure_automation(Platform& platform) {
     }
 }
 
-#if defined(_WIN32)
-// Windows foregrounds a new window when the creating process already owns the
-// foreground. A launch from another program leaves the window under whatever
-// is covering that monitor. A borderless fullscreen program then takes the
-// screen back, and the player sees the window open and vanish.
-//
-// While one other visible window covers this monitor, the game window keeps
-// WS_EX_TOPMOST. The style is removed when that window is gone. An ordinary
-// desktop never sets it. Click-through and no-activate overlays (Discord,
-// the NVIDIA overlay) and the desktop shell are ignored: they cover the
-// monitor while the player is looking at the desktop.
-
-constexpr int kMonitorCoverSlackPx = 8;
-constexpr uint64_t kCoverCheckIntervalMs = 500;
-constexpr DWORD kDwmwaCloaked = 14;
-
-struct CoverScan {
-    HWND self;
-    RECT monitor;
-    bool covered;
-    char class_name[64];
-};
-
-static bool window_is_cloaked(HWND hwnd) {
-    using DwmGetWindowAttributeFn = HRESULT (WINAPI*)(HWND, DWORD, PVOID, DWORD);
-    static const DwmGetWindowAttributeFn query = []() -> DwmGetWindowAttributeFn {
-        const HMODULE module = LoadLibraryW(L"dwmapi.dll");
-        if (module == nullptr) {
-            return nullptr;
-        }
-        return reinterpret_cast<DwmGetWindowAttributeFn>(GetProcAddress(module, "DwmGetWindowAttribute"));
-    }();
-    if (query == nullptr) {
-        return false;
-    }
-    DWORD cloaked = 0;
-    if (FAILED(query(hwnd, kDwmwaCloaked, &cloaked, sizeof(cloaked)))) {
-        return false;
-    }
-    return cloaked != 0;
-}
-
-static bool is_shell_or_overlay(HWND hwnd) {
-    if (hwnd == GetDesktopWindow() || hwnd == GetShellWindow()) {
-        return true;
-    }
-    const LONG_PTR ex = GetWindowLongPtr(hwnd, GWL_EXSTYLE);
-    // Click-through (Discord) and no-activate (the NVIDIA overlay) windows
-    // cover the monitor and draw nothing the player is using.
-    if ((ex & (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)) != 0) {
-        return true;
-    }
-    char name[64];
-    const int length = GetClassNameA(hwnd, name, static_cast<int>(sizeof(name)));
-    if (length <= 0) {
-        return false;
-    }
-    return std::strcmp(name, "Progman") == 0 || std::strcmp(name, "WorkerW") == 0 ||
-           std::strcmp(name, "Shell_TrayWnd") == 0 || std::strcmp(name, "Shell_SecondaryTrayWnd") == 0;
-}
-
-static BOOL CALLBACK find_covering_window(HWND hwnd, LPARAM param) {
-    auto* scan = reinterpret_cast<CoverScan*>(param);
-    if (hwnd == scan->self || !IsWindowVisible(hwnd) || IsIconic(hwnd) || window_is_cloaked(hwnd) ||
-        is_shell_or_overlay(hwnd)) {
-        return TRUE;
-    }
-    DWORD owner_pid = 0;
-    GetWindowThreadProcessId(hwnd, &owner_pid);
-    if (owner_pid == GetCurrentProcessId()) {
-        return TRUE;
-    }
-    RECT rect{};
-    if (!GetWindowRect(hwnd, &rect)) {
-        return TRUE;
-    }
-    const RECT& monitor = scan->monitor;
-    const int slack = kMonitorCoverSlackPx;
-    const bool covers = rect.left <= monitor.left + slack && rect.top <= monitor.top + slack &&
-                        rect.right >= monitor.right - slack && rect.bottom >= monitor.bottom - slack;
-    if (!covers) {
-        return TRUE;
-    }
-    scan->covered = true;
-    scan->class_name[0] = '\0';
-    GetClassNameA(hwnd, scan->class_name, static_cast<int>(sizeof(scan->class_name)));
-    return FALSE;
-}
-
-static bool monitor_is_covered(HWND hwnd, char* class_name, size_t class_name_len) {
-    if (class_name != nullptr && class_name_len > 0) {
-        class_name[0] = '\0';
-    }
-    const HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-    MONITORINFO info{};
-    info.cbSize = sizeof(info);
-    if (monitor == nullptr || !GetMonitorInfo(monitor, &info)) {
-        return false;
-    }
-    CoverScan scan{};
-    scan.self = hwnd;
-    scan.monitor = info.rcMonitor;
-    EnumWindows(find_covering_window, reinterpret_cast<LPARAM>(&scan));
-    if (scan.covered && class_name != nullptr && class_name_len > 0) {
-        std::snprintf(class_name, class_name_len, "%s", scan.class_name);
-    }
-    return scan.covered;
-}
-
-static HWND game_hwnd(SDL_Window* window) {
-    SDL_SysWMinfo info;
-    SDL_VERSION(&info.version);
-    if (!SDL_GetWindowWMInfo(window, &info)) {
-        fprintf(stderr, "[SDL] SDL_GetWindowWMInfo failed during raise: %s\n", SDL_GetError());
-        return nullptr;
-    }
-    return info.info.win.window;
-}
-
-// `activate` is the startup pass, which takes the foreground once. Later
-// passes only change WS_EX_TOPMOST, with SWP_NOACTIVATE, so the half-second
-// check does not pull focus back.
-static void place_game_window(SDL_Window* window, bool activate) {
-    const HWND hwnd = game_hwnd(window);
-    if (hwnd == nullptr || IsIconic(hwnd)) {
-        return;
-    }
-    char cover_class[64];
-    const bool covered = monitor_is_covered(hwnd, cover_class, sizeof(cover_class));
-    const bool topmost = (GetWindowLongPtr(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
-    if (covered != topmost) {
-        UINT flags = SWP_NOMOVE | SWP_NOSIZE;
-        if (activate) {
-            flags |= SWP_SHOWWINDOW;
-        } else {
-            flags |= SWP_NOACTIVATE;
-        }
-        SetWindowPos(hwnd, covered ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, flags);
-        if (covered) {
-            fprintf(stderr, "[SDL] a fullscreen window (%s) covers this display; keeping the game above it\n",
-                    cover_class[0] != '\0' ? cover_class : "unknown");
-        } else {
-            fprintf(stderr, "[SDL] the display is clear; the game window is a normal window\n");
-        }
-    }
-    if (!activate) {
-        return;
-    }
-    const HWND foreground = GetForegroundWindow();
-    const DWORD foreground_thread = GetWindowThreadProcessId(foreground, nullptr);
-    const DWORD our_thread = GetCurrentThreadId();
-    const BOOL attached = foreground_thread != 0 && foreground_thread != our_thread &&
-                          AttachThreadInput(our_thread, foreground_thread, TRUE);
-    SetForegroundWindow(hwnd);
-    if (attached) {
-        AttachThreadInput(our_thread, foreground_thread, FALSE);
-    }
-}
-
-static void maintain_game_window(SDL_Window* window) {
-    static uint64_t last_check_ms = 0;
-    const uint64_t now = SDL_GetTicks64();
-    if (last_check_ms != 0 && now - last_check_ms < kCoverCheckIntervalMs) {
-        return;
-    }
-    last_check_ms = now;
-    place_game_window(window, false);
-}
-#endif
-
 ultramodern::renderer::WindowHandle create_window(Platform& platform, const char* title) {
     uint32_t flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
 #if defined(__APPLE__)
@@ -631,14 +460,13 @@ ultramodern::renderer::WindowHandle create_window(Platform& platform, const char
         return {};
     }
     platform.window = window;
+    SDL_SetWindowAlwaysOnTop(
+        window, ogre::always_on_top_mode() == ogre::AlwaysOnTopMode::On ? SDL_TRUE : SDL_FALSE);
     // The window manager can hand back a height other than the one requested, so
     // the width is re-derived from the size the window actually got. Without
     // this the 4:3 picture keeps a few pixels of pillarbox at the default
     // setting.
     widescreen_fit_window(window);
-#if defined(_WIN32)
-    place_game_window(window, true);
-#endif
 
 #if defined(__APPLE__)
     // RT64's Metal path needs two native handles, and neither of them is the
@@ -971,16 +799,6 @@ void pump_sdl_events(Platform& platform, bool* quit) {
     // copying out of a terminal (see app/src/ram_key.hpp).
     ram_key_tick(ultramodern_get_rdram_base());
 
-#if defined(_WIN32)
-    // The renderer builds its swapchain after the window exists, and a
-    // fullscreen program can cover the display again in that gap. Recheck
-    // every half second for the whole run: a fullscreen program that opens
-    // later is covered, and one that closes lets the game be a normal window.
-    if (platform.window != nullptr) {
-        maintain_game_window(platform.window);
-    }
-#endif
-
     // OGRE_WINDOW_CLOSE_AT_MS=<n>: push one SDL_WINDOWEVENT_CLOSE for the game
     // window `n` ms after the platform was configured. Development aid for the
     // window's close path: a real close button cannot be synthesized, and the
@@ -1000,6 +818,18 @@ void pump_sdl_events(Platform& platform, bool* quit) {
             fprintf(stderr, "[SDL] OGRE_WINDOW_CLOSE_AT_MS: pushing a close event for window %u\n",
                     static_cast<unsigned>(synthetic.window.windowID));
             SDL_PushEvent(&synthetic);
+        }
+    }
+
+    if (platform.window != nullptr) {
+        static ogre::AlwaysOnTopMode applied_always_on_top = ogre::AlwaysOnTopMode::Off;
+        static SDL_Window* applied_always_on_top_window = nullptr;
+        const ogre::AlwaysOnTopMode desired = ogre::always_on_top_mode();
+        if (applied_always_on_top_window != platform.window || desired != applied_always_on_top) {
+            SDL_SetWindowAlwaysOnTop(platform.window,
+                                     desired == ogre::AlwaysOnTopMode::On ? SDL_TRUE : SDL_FALSE);
+            applied_always_on_top = desired;
+            applied_always_on_top_window = platform.window;
         }
     }
 
@@ -1840,13 +1670,14 @@ void console_exec(const std::string& line_in) {
         uint32_t count = num(2, 1);
         if (count == 0) count = 1;
         if (count > 256) count = 256;
-        if (!range_check(addr, count * 4)) {
+        const uint32_t width = cmd == "rb" ? 1u : cmd == "rh" ? 2u : 4u;
+        if (!range_check(addr, count * width)) {
             printf("[console] out of RDRAM: 0x%08X\n", addr);
         } else if (cmd == "rb") {
             // Logical bytes are XOR-3 inside each word, so each byte is read on
             // its own. A contiguous run from `addr ^ 3` is right only for one
             // byte (session 226: `rb 80196A78 12` printed "BinK s" for "Blue K").
-            uint8_t logical[256 * 4];
+            uint8_t logical[256];
             for (uint32_t i = 0; i < count; i++) {
                 logical[i] = console_byte(rdram, addr + i);
             }
@@ -2311,10 +2142,8 @@ static bool get_input(int controller_num, uint16_t* buttons, float* x, float* y)
     float console_x = 0.0f, console_y = 0.0f;
     uint16_t console = 0;
 
-    uint16_t key_bits = 0;
     if (controller_num == 0) {
-        key_bits = keyboard_buttons();
-        out_buttons |= key_bits;
+        out_buttons |= keyboard_buttons();
         console = console_input_take(&console_x, &console_y);
         out_buttons |= console;
         // A left click on a screen the mouse drives arms the game's `A` for a
@@ -2343,10 +2172,8 @@ static bool get_input(int controller_num, uint16_t* buttons, float* x, float* y)
         controller = g_platform.controllers[controller_num];
     }
 
-    uint16_t pad_bits = 0;
     if (controller != nullptr) {
-        pad_bits = gamecontroller_buttons(controller);
-        out_buttons |= pad_bits;
+        out_buttons |= gamecontroller_buttons(controller);
         // Left stick maps to the N64 analog stick. SDL's Y axis is negative up
         // (`SDL_GameControllerGetAxis`: -32768 up/left, 32767 down/right) and
         // the N64 pad's `stick_y` is positive up, so the sign is flipped here.
@@ -2371,10 +2198,6 @@ static bool get_input(int controller_num, uint16_t* buttons, float* x, float* y)
         return false;
     }
 
-    if (controller_num == 0) {
-        ogre_input_trace_poll(pad_bits, key_bits,
-                              out_buttons & static_cast<uint16_t>(~(pad_bits | key_bits)));
-    }
     *buttons = out_buttons;
     return true;
 }
