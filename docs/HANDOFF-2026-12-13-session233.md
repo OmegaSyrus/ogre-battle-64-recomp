@@ -130,3 +130,41 @@ under `debug/out/session227/`.
   logged, not removed.
 - The RetroArch screen-validation kit (`debug/out/session227/ref/`) is not yet in the
   `test-harness` branch.
+
+## Follow-up, 2026-12-22 (pull request 36 review)
+
+Two corrections, and a D3D12 run of the final shaders on an RTX 4090. The branch
+is rebased onto `3f2aee3`.
+
+- The submitted commit declared `SV_Barycentrics` as `noperspective` in
+  `generateShaderText` and in `RasterPS.hlsl`, against this handoff and
+  session 232's. Both now use the default perspective-correct interpolation.
+- `n64CoverageMode` logged once through a plain `static bool` that the render
+  thread and the shader compilation threads both wrote. It is a
+  `std::atomic<bool>` with `exchange`.
+
+Mission terrain, `assets/saves/suspend-mission1.sav`, the "Losing condition" note
+over Zemio, green mean over the top 72 % of a 960x720 capture:
+
+| build | rule applied to | green mean |
+|---|---|---|
+| `OGRE_CONSERVATIVE_RASTER=0` | nothing | 108.9 |
+| `noperspective` | `AA_EN` draws | 108.7 |
+| perspective-correct (final) | `AA_EN` draws | 108.7 |
+| perspective-correct, `OGRE_UBERSHADERS_ONLY=1` | `AA_EN` draws | 108.7 |
+| `noperspective`, probe | draws with and without `AA_EN` | 103.8 |
+| perspective-correct, probe | draws with and without `AA_EN` | 109.2 |
+
+The grass draws have no `AA_EN`. The condition added in this session therefore
+hides the `noperspective` fault in this view and does not remove it.
+
+Final shaders, same counters as the tables above:
+
+| screen | rule off | final | final, `OGRE_UBERSHADERS_ONLY=1` |
+|---|---|---|---|
+| Quest logo, seam px / isolated dark px, frames 640-780 | 231 / 752 | 82 / 807 | 82 / 807 |
+| Load Game right page, thin dark px | 711 | 333 | 333 |
+
+All runs set `OGRE_NO_AUDIO=1`. The probe was `PROBE36_NOAA` and `PROBE36_NP` in
+`tools/RT64/src/render/rt64_raster_shader.cpp`. It is removed, and
+`grep -r PROBE36 tools/RT64/src` is empty.

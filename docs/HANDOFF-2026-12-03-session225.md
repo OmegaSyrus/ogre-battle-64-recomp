@@ -2,6 +2,8 @@
 
 > **Summary.** Session 225 handoff — **the window stays above a borderless fullscreen program.** On Windows the game window was opening under Magic Arena, which is borderless fullscreen on the primary monitor, so it looked like the window closed. `app/src/sdl_platform.cpp` keeps `WS_EX_TOPMOST` while another visible window covers that monitor and clears the style when the monitor is clear. Click-through overlays, no-activate overlays, cloaked windows and the desktop shell are skipped.
 
+> **Superseded.** Upstream replaced this automatic behaviour on 2026-12-19 with the opt-in **ALWAYS ON TOP** setting (`OGRE_ALWAYS_ON_TOP`, `c8e5818`). `place_game_window` and `maintain_game_window` are no longer in the tree.
+
 ## Goal
 
 A launch on this machine showed the game window and then the window was gone.

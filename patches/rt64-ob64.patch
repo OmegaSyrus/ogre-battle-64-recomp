@@ -741,7 +741,7 @@ index d7caa12..97d80bc 100644
                      result.tileWidth = tileWidth;
                      result.lineWidth = tileLineWidth;
 diff --git a/src/hle/rt64_present_queue.cpp b/src/hle/rt64_present_queue.cpp
-index 7de5b69..1af07ac 100644
+index 7de5b69..05bff7e 100644
 --- a/src/hle/rt64_present_queue.cpp
 +++ b/src/hle/rt64_present_queue.cpp
 @@ -4,12 +4,71 @@
@@ -1131,7 +1131,7 @@ index 7de5b69..1af07ac 100644
                      ext.presentGraphicsWorker->commandQueue->executeCommandLists(&commandList, 1, &waitSemaphore, 1, &signalSemaphore, 1, ext.presentGraphicsWorker->commandFence.get());
                      ext.presentGraphicsWorker->wait();
 +
-+                    if (ogreCapture.thisFrame && (ogreCapture.presentBuffer != nullptr)) {
++                    if (ogreCapture.thisFrame && (ogreCapture.presentPath != nullptr) && (ogreCapture.presentBuffer != nullptr)) {
 +                        const RenderRange readRange(0, uint64_t(ogreCapture.presentRowPitch) * ogreCapture.presentHeight);
 +                        const uint8_t *pixels = reinterpret_cast<const uint8_t *>(ogreCapture.presentBuffer->map(0, &readRange));
 +                        if (pixels != nullptr) {
@@ -2520,7 +2520,7 @@ index eb944a4..4e50ede 100644
          static uint32_t getNativeSize(uint32_t width, uint32_t height, uint8_t siz);
      };
 diff --git a/src/render/rt64_raster_shader.cpp b/src/render/rt64_raster_shader.cpp
-index 721a01e..dcaf76d 100644
+index 721a01e..2e2f2b6 100644
 --- a/src/render/rt64_raster_shader.cpp
 +++ b/src/render/rt64_raster_shader.cpp
 @@ -4,6 +4,8 @@
@@ -2604,7 +2604,7 @@ index 721a01e..dcaf76d 100644
 +        const int requested = n64CoverageRequested();
 +        // The render thread (ubershader selection) and the shader compilation threads both call this.
 +        static std::atomic<bool> logged = false;
-+        if (!logged.exchange(true)) {
++        if (!logged.exchange(true, std::memory_order_relaxed)) {
 +            fprintf(stderr, "[RT64] N64 coverage: mode %d requested, conservative rasterization %d, barycentrics %d, DXIL %d\n",
 +                requested, capabilities.conservativeRasterization ? 1 : 0, capabilities.barycentrics ? 1 : 0, (shaderFormat == RenderShaderFormat::DXIL) ? 1 : 0);
 +        }
@@ -2631,12 +2631,13 @@ index 721a01e..dcaf76d 100644
          const std::string renderParamsCode = desc.toShader();
  
          // Generate vertex shader.
-@@ -286,10 +348,21 @@ namespace RT64 {
+@@ -286,10 +348,22 @@ namespace RT64 {
              pss << ", nointerpolation in float4 vertexFlatColor : COLOR1";
          }
  
 +        // OB64: see n64CoverageMode. The depth output is declared only where the pipeline tests or writes depth.
 +        const bool n64CoverageDepth = n64Coverage && (desc.otherMode.zCmp() || desc.otherMode.zUpd());
++        // Perspective-correct on purpose: noperspective barycentrics are wrong for a triangle clipped at the near plane.
 +        if (n64Coverage) {
 +            pss << ", in float3 n64Bary : SV_Barycentrics";
 +        }
@@ -2655,7 +2656,7 @@ index 721a01e..dcaf76d 100644
  
          if (desc.flags.smoothShade) {
              pss << "float4 vertexFlatColor = vertexSmoothColor;";
-@@ -298,7 +371,36 @@ namespace RT64 {
+@@ -298,7 +372,36 @@ namespace RT64 {
          pss <<
              "   float4 resultColor;"
              "   float4 resultAlpha;"
@@ -2672,7 +2673,7 @@ index 721a01e..dcaf76d 100644
 +            pss << "   const float2 n64Samples[8] = { float2(0, 0), float2(8, 0), float2(4, 4), float2(12, 4), float2(0, 8), float2(8, 8), float2(4, 12), float2(12, 12) };";
 +            pss <<
 +                "   bool n64Hit = false;"
-+                "   [unroll] for (int n64I = 0; n64I < 8; n64I++) {"
++                "   [unroll] for (int n64I = 1; n64I < 8; n64I++) {"
 +                "       const float3 n64B = n64Bary + n64BaryDx * (n64Samples[n64I].x / 16.0f) + n64BaryDy * (n64Samples[n64I].y / 16.0f);"
 +                "       n64Hit = n64Hit || all(n64B >= 0.0f);"
 +                "   }"
@@ -2684,7 +2685,7 @@ index 721a01e..dcaf76d 100644
 +                // One pixel's depth change of this triangle, at least 1/65536: the fringe loses to a neighbouring surface
 +                // within that distance, as the RDP treats depths within its dz as one surface.
 +                pss << "   const float n64Push = max(max(abs(ddx_fine(vertexPosition.z)), abs(ddy_fine(vertexPosition.z))), 1.0f / 65536.0f);"
-+                       "   n64Depth = n64CenterIn ? vertexPosition.z : min(vertexPosition.z + n64Push, 0.99999994f);";
++                       "   n64Depth = n64CenterIn ? vertexPosition.z : min(max(vertexPosition.z, 0.0f) + n64Push, 0.99999994f);";
 +            }
 +        }
 +
@@ -2693,7 +2694,7 @@ index 721a01e..dcaf76d 100644
              "   pixelColor = resultColor;"
              "   pixelAlpha = resultAlpha;"
              "}";
-@@ -318,6 +420,7 @@ namespace RT64 {
+@@ -318,6 +421,7 @@ namespace RT64 {
          pipelineDesc.depthWriteEnabled = c.zUpd;
          pipelineDesc.depthTargetFormat = RenderFormat::D32_FLOAT;
          pipelineDesc.multisampling = c.multisampling;
@@ -2701,7 +2702,7 @@ index 721a01e..dcaf76d 100644
          pipelineDesc.inputSlots = RasterInputSlots;
          pipelineDesc.inputSlotsCount = uint32_t(std::size(RasterInputSlots));
          pipelineDesc.inputElements = RasterInputElements;
-@@ -444,6 +547,18 @@ namespace RT64 {
+@@ -444,6 +548,18 @@ namespace RT64 {
          vertexShader = device->createShader(VSBlob, VSBlobSize, "VSMain", shaderFormat);
          pixelShader = device->createShader(PSBlob, PSBlobSize, "PSMain", shaderFormat);
  
@@ -2720,7 +2721,7 @@ index 721a01e..dcaf76d 100644
          FramebufferRendererDescriptorCommonSet descriptorCommonSet(shaderLibrary->samplerLibrary, device->getCapabilities().raytracing);
          FramebufferRendererDescriptorTextureSet descriptorTextureSet;
          FramebufferRendererDescriptorFramebufferSet descriptorFramebufferSet;
-@@ -459,8 +574,10 @@ namespace RT64 {
+@@ -459,8 +575,10 @@ namespace RT64 {
  
          // Generate all possible combinations of pipeline creations and assign them to each thread. Skip the ones that are invalid.
          uint32_t pipelineCount = uint32_t(std::size(pipelines));
@@ -2732,7 +2733,7 @@ index 721a01e..dcaf76d 100644
  
          PipelineCreation creation;
          creation.device = device;
-@@ -483,6 +600,19 @@ namespace RT64 {
+@@ -483,6 +601,19 @@ namespace RT64 {
              threadIndex = (threadIndex + 1) % threadCount;
          }
  
@@ -2752,7 +2753,7 @@ index 721a01e..dcaf76d 100644
          // Spawn the threads that will compile all the pipelines.
          pipelineThreads.clear();
          pipelineThreads.resize(pipelineThreadCreations.size());
-@@ -570,6 +700,11 @@ namespace RT64 {
+@@ -570,6 +701,11 @@ namespace RT64 {
          }
  
          for (const PipelineCreation &creation : pipelineThreadCreations[threadIndex]) {
@@ -2764,7 +2765,7 @@ index 721a01e..dcaf76d 100644
              uint32_t pipelineIndex = pipelineStateIndex(creation.zCmp, creation.zUpd, creation.cvgAdd);
  
              if (pipelineIndex == 0) {
-@@ -594,6 +729,7 @@ namespace RT64 {
+@@ -594,6 +730,7 @@ namespace RT64 {
              pipelineThreadCreations.clear();
              vertexShader.reset();
              pixelShader.reset();
@@ -2772,7 +2773,7 @@ index 721a01e..dcaf76d 100644
              pipelinesCreated = true;
          }
      }
-@@ -608,4 +744,12 @@ namespace RT64 {
+@@ -608,4 +745,12 @@ namespace RT64 {
      const RenderPipeline *RasterShaderUber::getPipeline(bool zCmp, bool zUpd, bool cvgAdd) const {
          return pipelines[pipelineStateIndex(zCmp, zUpd, cvgAdd)].get();
      }
@@ -2900,7 +2901,7 @@ index b4ff4e9..44480eb 100644
  
          // Scale all the rectangles to the space of the Window.
 diff --git a/src/shaders/RasterPS.hlsl b/src/shaders/RasterPS.hlsl
-index e7895c3..71d163b 100644
+index e7895c3..b7277af 100644
 --- a/src/shaders/RasterPS.hlsl
 +++ b/src/shaders/RasterPS.hlsl
 @@ -130,6 +130,14 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
@@ -2942,7 +2943,7 @@ index e7895c3..71d163b 100644
      , bool isFrontFace : SV_IsFrontFace
 +#endif
 +#if defined(N64_COVERAGE)
-+    , in float3 n64Bary : SV_Barycentrics
++    , in float3 n64Bary : SV_Barycentrics // Perspective-correct: noperspective is wrong for near-clipped triangles.
  #endif
      , [[vk::location(0)]] [[vk::index(0)]] out float4 pixelColor : SV_TARGET0
      , [[vk::location(0)]] [[vk::index(1)]] out float4 pixelAlpha : SV_TARGET1
@@ -2968,7 +2969,7 @@ index e7895c3..71d163b 100644
 +    const float3 n64BaryDy = ddy_fine(n64Bary);
 +    const float2 n64Samples[8] = { float2(0, 0), float2(8, 0), float2(4, 4), float2(12, 4), float2(0, 8), float2(8, 8), float2(4, 12), float2(12, 12) };
 +    bool n64Hit = false;
-+    [unroll] for (int n64I = 0; n64I < 8; n64I++) {
++    [unroll] for (int n64I = 1; n64I < 8; n64I++) {
 +        const float3 n64B = n64Bary + n64BaryDx * (n64Samples[n64I].x / 16.0f) + n64BaryDy * (n64Samples[n64I].y / 16.0f);
 +        n64Hit = n64Hit || all(n64B >= 0.0f);
 +    }
@@ -2976,7 +2977,7 @@ index e7895c3..71d163b 100644
 +    const bool n64Finite = all(isfinite(n64Bary)) && all(isfinite(n64BaryDx)) && all(isfinite(n64BaryDy));
 +    keepPixel = keepPixel && n64Finite && (n64CenterIn || n64Hit);
 +    const float n64Push = max(max(abs(ddx_fine(vertexPosition.z)), abs(ddy_fine(vertexPosition.z))), 1.0f / 65536.0f);
-+    n64Depth = n64CenterIn ? vertexPosition.z : min(vertexPosition.z + n64Push, 0.99999994f);
++    n64Depth = n64CenterIn ? vertexPosition.z : min(max(vertexPosition.z, 0.0f) + n64Push, 0.99999994f);
 +#endif
 +    if (!keepPixel) {
          discard;
